@@ -20,6 +20,7 @@ import Foundation
 /// This struct implements a non operational variant of the AgentSession.
 struct NoOpSession: AgentSession {
     let currentSessionItem = SessionItem(id: "no-op", start: Date())
+    let didReadStoredSessions = false
 
     var currentSessionId: String {
         currentSessionItem.id
