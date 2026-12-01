@@ -44,6 +44,7 @@ class DefaultSession: AgentSession {
     var pendingSessionStarts: [PendingSessionStart] = []
 
     let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
+    let resetNotifications = SessionResetNotifications()
 
 
     // MARK: - Test support
@@ -141,7 +142,8 @@ class DefaultSession: AgentSession {
         }
     }
 
-    /// Holds the start event of the initial session until the session produces telemetry.
+    /// Holds the start event of the initial session until the session produces telemetry, and its
+    /// did-reset notification until ``releaseInitialSessionNotification()``.
     ///
     /// A session without telemetry then contains no events at all, instead of a lone
     /// zero-duration session start event. Sessions created by ``rotateSession(previousSessionId:)``
@@ -151,12 +153,16 @@ class DefaultSession: AgentSession {
 
         accessQueue.sync {
             holdSessionStart(PendingSessionStart(session: currentSession, previousSessionId: nil, screenName: screenName))
+            resetNotifications.hold(.init(sessionId: currentSession.id, previousSessionId: nil))
         }
     }
 
 
     // MARK: - Initialization
 
+    /// Creates the session management with its first session.
+    ///
+    /// The session is not refreshed, and so not rotated, until ``startRefreshing()``.
     required init(sessionsModel: SessionsModel = SessionsModel()) {
         self.sessionsModel = sessionsModel
 
@@ -165,23 +171,6 @@ class DefaultSession: AgentSession {
 
         // Initiates session resuming process
         _ = currentSessionId
-
-        // Starts observing for application lifecycle
-        hookToAppLifecycle()
-
-        // Start a perpetual check of the session state
-        refreshJob = RepeatingJob(
-            interval: sessionRefreshInterval,
-            block: { [weak self] in
-                // We constantly check the situation.
-                // If the current state requires it, we create a new session.
-                self?.refreshSession()
-            }
-        )
-        .resume()
-
-        // Set up the session immediately
-        refreshSession()
     }
 
     deinit {
@@ -296,14 +285,22 @@ class DefaultSession: AgentSession {
     /// for the closed session is kept, as telemetry of that session can still be
     /// buffered, in flight or still running. It is dropped once newer sessions push it out of the held starts.
     ///
+    /// The did-reset notifications of earlier changes are posted first. If an observer of them has
+    /// already replaced the session, this rotation does not happen.
+    ///
     /// - Parameter previousSessionId: A session id of the previous session, if the old session
     ///   "transitions smoothly" into the new session.
     func rotateSession(previousSessionId: String? = nil) {
+        let closingSessionId = currentSessionId
+
+        // Earlier changes are announced first. An observer of them can already have replaced the session
+        resetNotifications.releaseHeld()
+        guard currentSessionId == closingSessionId else {
+            return
+        }
+
         // We will announce our intention to close the session
-        NotificationCenter.default.post(
-            name: Self.sessionWillResetNotification,
-            object: currentSessionId
-        )
+        resetNotifications.postWillReset(closingSessionId: closingSessionId)
 
         // Performs the closing of the existing session and creates a fresh new one
         closeSession()
@@ -330,11 +327,8 @@ class DefaultSession: AgentSession {
             enterBackground = Date()
         }
 
-        // We will announce that the session closing is done
-        NotificationCenter.default.post(
-            name: Self.sessionDidResetNotification,
-            object: currentSessionId
-        )
+        // We will announce that the session closing is done, with the held start's previous session
+        resetNotifications.postDidReset(.init(sessionId: currentSessionId, previousSessionId: previousSessionId))
     }
 
     func createSession() -> SessionItem {
@@ -374,6 +368,8 @@ class DefaultSession: AgentSession {
 
     func endSession() {
         closeSession()
+        // Nothing is posted at termination, so a held did-reset of the initial session is dropped
+        resetNotifications.dropHeld()
 
         // Save changes into cache
         sessionsModel.sync()

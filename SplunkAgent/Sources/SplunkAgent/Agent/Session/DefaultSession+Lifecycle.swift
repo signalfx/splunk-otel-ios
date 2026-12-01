@@ -21,6 +21,38 @@ limitations under the License.
 
 extension DefaultSession {
 
+    // MARK: - Session refreshes
+
+    /// Starts refreshing the session: the application lifecycle observers, the repeating refresh job and a
+    /// first refresh.
+    ///
+    /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared` and released the first
+    /// session's did-reset notification. Until then nothing rotates the session, so the first did-reset is
+    /// posted first, and an observer of any did-reset can read the installed agent. Later calls do nothing.
+    func startRefreshing() {
+        guard refreshJob == nil else {
+            return
+        }
+
+        // Starts observing for application lifecycle
+        hookToAppLifecycle()
+
+        // Start a perpetual check of the session state
+        refreshJob = RepeatingJob(
+            interval: sessionRefreshInterval,
+            block: { [weak self] in
+                // We constantly check the situation.
+                // If the current state requires it, we create a new session.
+                self?.refreshSession()
+            }
+        )
+        .resume()
+
+        // Set up the session immediately
+        refreshSession()
+    }
+
+
     // MARK: - Application lifecycle
 
     func hookToAppLifecycle() {
