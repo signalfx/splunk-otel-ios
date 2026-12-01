@@ -45,6 +45,9 @@ public final class AppStart {
 
     // MARK: - Private
 
+    private static let sceneLifecycleEnabled =
+        Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") != nil
+
     private let lock = NSLock()
     private var state: AppStartReducer.State
     private var agentInitializeSpanData: AgentInitializeSpanData?
@@ -92,7 +95,8 @@ public final class AppStart {
                 launchOrigin: prewarmed ? .prewarmed : .unknown,
                 didFinishLaunching: nil,
                 foregroundBoundary: nil,
-                didBecomeActive: nil
+                didBecomeActive: nil,
+                sceneLifecycleEnabled: Self.sceneLifecycleEnabled
             )
         )
 

@@ -54,6 +54,87 @@ extension AppStartReducerTests {
         XCTAssertEqual(span.end, active)
     }
 
+    func testPromptSceneActivationAfterBackgroundLaunchEvidenceEmitsCold() {
+        let processStart = Date(timeIntervalSinceReferenceDate: 6_250)
+        let launch = processStart.addingTimeInterval(0.1)
+        let foreground = processStart.addingTimeInterval(0.2)
+        let active = processStart.addingTimeInterval(0.8)
+        var state = provenanceInitialState(
+            processStart: processStart,
+            sceneLifecycleEnabled: true
+        )
+
+        for event in [
+            AppStartReducer.Event.didFinishLaunching(launch, .background),
+            .willEnterForeground(foreground)
+        ] {
+            state = AppStartReducer.reduce(state: state, event: event).state
+        }
+
+        let result = AppStartReducer.reduce(
+            state: state,
+            event: .didBecomeActive(active)
+        )
+
+        guard case let .send(span) = result.action else {
+            XCTFail("Expected a prompt scene activation to emit a cold AppStart.")
+            return
+        }
+
+        XCTAssertEqual(span.type, .cold)
+        XCTAssertEqual(span.start, processStart)
+        XCTAssertEqual(span.end, active)
+    }
+
+    func testPromptActivationInNonSceneAppRemainsWarm() {
+        let processStart = Date(timeIntervalSinceReferenceDate: 6_300)
+        let launch = processStart.addingTimeInterval(0.1)
+        let foreground = processStart.addingTimeInterval(0.2)
+        let active = processStart.addingTimeInterval(0.8)
+        var state = provenanceInitialState(processStart: processStart)
+
+        for event in [
+            AppStartReducer.Event.didFinishLaunching(launch, .background),
+            .willEnterForeground(foreground)
+        ] {
+            state = AppStartReducer.reduce(state: state, event: event).state
+        }
+
+        let result = AppStartReducer.reduce(
+            state: state,
+            event: .didBecomeActive(active)
+        )
+
+        guard case let .send(span) = result.action else {
+            XCTFail("Expected non-scene launch behavior to remain warm.")
+            return
+        }
+
+        XCTAssertEqual(span.type, .warm)
+    }
+
+    func testBackgroundLaunchThatEntersBackgroundBeforeActivationEmitsWarm() {
+        let processStart = Date(timeIntervalSinceReferenceDate: 6_375)
+        let launch = processStart.addingTimeInterval(0.1)
+        let foreground = processStart.addingTimeInterval(1)
+        let active = processStart.addingTimeInterval(1.4)
+        var state = provenanceInitialState(processStart: processStart)
+
+        for event in [
+            AppStartReducer.Event.didFinishLaunching(launch, .background),
+            .didEnterBackground,
+            .willEnterForeground(foreground),
+            .didBecomeActive(active)
+        ] {
+            state = AppStartReducer.reduce(state: state, event: event).state
+        }
+
+        guard case .active(.emitted) = state else {
+            XCTFail("Expected background work followed by foreground activation to emit warm AppStart.")
+            return
+        }
+    }
+
     func testInterruptedForegroundHandoffUsesResumeBoundary() {
         let processStart = Date(timeIntervalSinceReferenceDate: 6_500)
         let foreground = processStart.addingTimeInterval(3 * 60 * 60)
@@ -243,7 +324,8 @@ extension AppStartTests {
 }
 
 private func provenanceInitialState(
-    processStart: Date
+    processStart: Date,
+    sceneLifecycleEnabled: Bool = false
 ) -> AppStartReducer.State {
     .initial(
         AppStartReducer.Evidence(
@@ -251,7 +333,8 @@ private func provenanceInitialState(
             launchOrigin: .unknown,
             didFinishLaunching: nil,
             foregroundBoundary: nil,
-            didBecomeActive: nil
+            didBecomeActive: nil,
+            sceneLifecycleEnabled: sceneLifecycleEnabled
         )
     )
 }

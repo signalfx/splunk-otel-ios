@@ -158,6 +158,10 @@ extension AppStartReducer {
             return resolveWarmStart(evidence, end: end)
 
         case .background:
+            if isEarlyForegroundActivation(evidence, end: end) {
+                return resolveColdStart(evidence, end: end, allowForegroundBoundary: true)
+            }
+
             return resolveWarmStart(evidence, end: end)
 
         case .prewarmed:
@@ -173,9 +177,10 @@ extension AppStartReducer {
 
     private static func resolveColdStart(
         _ evidence: Evidence,
-        end: Date
+        end: Date,
+        allowForegroundBoundary: Bool = false
     ) -> Result {
-        guard evidence.willEnterForeground == nil else {
+        guard allowForegroundBoundary || evidence.willEnterForeground == nil else {
             return suppressed(.conflictingLaunchOrigin)
         }
 
@@ -189,6 +194,25 @@ extension AppStartReducer {
             end: end,
             events: evidence.coldEvents
         )
+    }
+
+    /// A scene-based app can still report `.background` during its user-initiated
+    /// launch. Treat a prompt activation as cold unless the process has already
+    /// entered the background, which indicates background work followed by a resume.
+    private static func isEarlyForegroundActivation(
+        _ evidence: Evidence,
+        end: Date
+    ) -> Bool {
+        guard evidence.sceneLifecycleEnabled,
+            evidence.hybridHandoff == .notReceived,
+            !evidence.didEnterBackground,
+            evidence.willEnterForeground != nil,
+            let processStart = evidence.processStart
+        else {
+            return false
+        }
+
+        return end.timeIntervalSince(processStart) <= maximumAppStartDuration
     }
 
     private static func resolveWarmStart(

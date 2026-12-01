@@ -146,6 +146,8 @@ enum AppStartReducer {
         var foregroundBoundary: ForegroundBoundary?
         var didBecomeActive: Date?
         var hybridHandoff: HybridHandoff = .notReceived
+        var didEnterBackground = false
+        var sceneLifecycleEnabled = false
     }
 
 

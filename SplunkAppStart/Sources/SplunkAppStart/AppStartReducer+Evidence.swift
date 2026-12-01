@@ -49,6 +49,7 @@ extension AppStartReducer.Evidence {
 
     func recordingBackground() -> Self {
         var evidence = self
+        evidence.didEnterBackground = true
 
         switch launchOrigin {
         case .foreground:
