@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import Foundation
+
 @testable import SplunkAgent
 
 final class DefaultSessionTestBuilder {
@@ -26,5 +28,27 @@ final class DefaultSessionTestBuilder {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
         let sessionModel = SessionsModel(storage: storage)
         return DefaultSession(sessionsModel: sessionModel)
+    }
+
+    /// Builds a session that observes lifecycle notifications on `notificationCenter` and reads the
+    /// application state from `applicationActivity`.
+    ///
+    /// Its refresh timer is suspended, so the session changes only through the notifications a test posts.
+    static func build(
+        named: String,
+        notificationCenter: NotificationCenter,
+        applicationActivity: @escaping () -> ApplicationActivity
+    ) -> DefaultSession {
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
+        let sessionModel = SessionsModel(storage: storage)
+
+        let session = DefaultSession(
+            sessionsModel: sessionModel,
+            notificationCenter: notificationCenter,
+            applicationActivity: applicationActivity
+        )
+        session.refreshJob?.suspend()
+
+        return session
     }
 }
