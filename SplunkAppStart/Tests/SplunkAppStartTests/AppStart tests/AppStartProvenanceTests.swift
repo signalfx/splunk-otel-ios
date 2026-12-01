@@ -118,21 +118,32 @@ extension AppStartReducerTests {
         let launch = processStart.addingTimeInterval(0.1)
         let foreground = processStart.addingTimeInterval(1)
         let active = processStart.addingTimeInterval(1.4)
-        var state = provenanceInitialState(processStart: processStart)
+        var state = provenanceInitialState(
+            processStart: processStart,
+            sceneLifecycleEnabled: true
+        )
 
         for event in [
             AppStartReducer.Event.didFinishLaunching(launch, .background),
             .didEnterBackground,
-            .willEnterForeground(foreground),
-            .didBecomeActive(active)
+            .willEnterForeground(foreground)
         ] {
             state = AppStartReducer.reduce(state: state, event: event).state
         }
 
-        guard case .active(.emitted) = state else {
+        let result = AppStartReducer.reduce(
+            state: state,
+            event: .didBecomeActive(active)
+        )
+
+        guard case let .send(span) = result.action else {
             XCTFail("Expected background work followed by foreground activation to emit warm AppStart.")
             return
         }
+
+        XCTAssertEqual(span.type, .warm)
+        XCTAssertEqual(span.start, foreground)
+        XCTAssertEqual(span.end, active)
     }
 
     func testInterruptedForegroundHandoffUsesResumeBoundary() {
