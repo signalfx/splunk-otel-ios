@@ -62,28 +62,6 @@ class DefaultSession: AgentSession {
     /// Default value is 1 second.
     var sessionRefreshInterval: Double = 1
 
-    /// Session inactivity timeout (defined in seconds).
-    ///
-    /// Default value is 15 minutes.
-    var sessionTimeout: Double {
-        let unitTest = testSessionTimeout
-        let configuration = owner?.agentConfiguration.sessionTimeout
-        let defaultValue = ConfigurationDefaults.sessionTimeout
-
-        return unitTest ?? configuration ?? defaultValue
-    }
-
-    /// The maximal length of one session (defined in seconds).
-    ///
-    /// Default value is 1 hour.
-    var maxSessionLength: Double {
-        let unitTest = testMaxSessionLength
-        let configuration = owner?.agentConfiguration.maxSessionLength
-        let defaultValue = ConfigurationDefaults.maxSessionLength
-
-        return unitTest ?? configuration ?? defaultValue
-    }
-
 
     // MARK: - Computed properties
 
@@ -377,24 +355,5 @@ class DefaultSession: AgentSession {
 
         // Save changes into cache
         sessionsModel.sync()
-    }
-
-
-    // MARK: - Length checks
-
-    private func isSessionTooLong() -> Bool {
-        let sessionLength = Date().timeIntervalSince(currentSession.start)
-        return sessionLength > maxSessionLength
-    }
-
-    private func isInBackgroundTooLong() -> Bool {
-        guard
-            let enterBackground
-        else {
-            return false
-        }
-
-        let timeInBackground = Date().timeIntervalSince(enterBackground)
-        return timeInBackground > sessionTimeout
     }
 }
