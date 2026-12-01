@@ -172,8 +172,11 @@ class DefaultEventManager: AgentEventManager {
         }
     }
 
+    /// Sends a Session Replay data chunk under the session that covers its start.
+    ///
+    /// The start is looked up at the chunk's millisecond precision, see ``sessionLookupTime(forStartUnixMs:)``.
     private func publishSessionReplay(data: Data, metadata: Metadata, completion: @escaping (Bool) -> Void) {
-        guard let sessionId = agent.session.sessionId(for: metadata.timestamp)
+        guard let sessionId = agent.session.sessionId(for: Self.sessionLookupTime(forStartUnixMs: metadata.startUnixMs))
         else {
             completion(false)
 
@@ -296,6 +299,21 @@ class DefaultEventManager: AgentEventManager {
 // MARK: - Session Replay Utils
 
 extension DefaultEventManager {
+
+    /// The time at which to look up the session of a Session Replay chunk.
+    ///
+    /// The module gives a chunk's start in whole milliseconds, cut down from the real start, so a session that
+    /// started in the same millisecond can start after the given start. The lookup takes the newest session that
+    /// started before the time it gets, so the first instant of the next millisecond finds a session that started
+    /// in the chunk's millisecond, and none that started later. Other callers of the lookup keep full precision.
+    /// The computation has no integer conversion, so no start value can trap.
+    ///
+    /// - Parameter startUnixMs: The chunk's start, in whole milliseconds since 1970.
+    ///
+    /// - Returns: The first instant of the millisecond after the chunk's start.
+    private static func sessionLookupTime(forStartUnixMs startUnixMs: Int) -> Date {
+        Date(timeIntervalSince1970: (Double(startUnixMs) + 1) / 1_000)
+    }
 
     func prepareSessionReplayIndex(sessionId: String, timestamp: Date) async -> Int? {
         do {
