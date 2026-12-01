@@ -201,6 +201,10 @@ public class SplunkRum: ObservableObject {
 
         shared = agent
 
+        // A launch into the background starts the session's background timeout. The state is read only
+        // now, so a lifecycle notification that it leads to finds the installed agent.
+        (agent.currentSession as? DefaultSession)?.startTimeoutIfInstalledInBackground()
+
         return agent
     }
 

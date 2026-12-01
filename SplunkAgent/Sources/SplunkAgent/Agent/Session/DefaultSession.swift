@@ -16,9 +16,9 @@ limitations under the License.
 */
 
 internal import CiscoLogger
+import Combine
 import Foundation
 internal import SplunkCommon
-
 
 /// The object implements the management of the current session.
 class DefaultSession: AgentSession {
@@ -37,6 +37,14 @@ class DefaultSession: AgentSession {
 
     var enterBackground: Date?
 
+    /// Reads the application state again on the main thread if it was unknown at installation.
+    ///
+    /// Set once, by ``startTimeoutIfInstalledInBackground()``.
+    var launchObservation: AnyCancellable?
+
+    /// Whether the installation's state check still waits for a known state, accessed only on `accessQueue`.
+    private var isLaunchCheckPending = false
+
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
     /// Holds the current session and the sessions it replaced, as their late telemetry still carries their
@@ -44,6 +52,12 @@ class DefaultSession: AgentSession {
     var pendingSessionStarts: [PendingSessionStart] = []
 
     let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
+
+    /// The center for application lifecycle notifications and the session's reset notifications.
+    let notificationCenter: NotificationCenter
+
+    /// Reads the application state; see ``currentApplicationActivity()``.
+    let applicationActivity: () -> ApplicationActivity
 
 
     // MARK: - Test support
@@ -133,10 +147,30 @@ class DefaultSession: AgentSession {
     }
 
 
+    // MARK: - Installation state check
+
+    /// Sets whether the installation's state check waits for a known state, and returns the previous value.
+    @discardableResult
+    func setLaunchCheckPending(_ isPending: Bool) -> Bool {
+        accessQueue.sync {
+            let wasPending = isLaunchCheckPending
+            isLaunchCheckPending = isPending
+
+            return wasPending
+        }
+    }
+
+
     // MARK: - Initialization
 
-    required init(sessionsModel: SessionsModel = SessionsModel()) {
+    required init(
+        sessionsModel: SessionsModel = SessionsModel(),
+        notificationCenter: NotificationCenter = .default,
+        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity
+    ) {
         self.sessionsModel = sessionsModel
+        self.notificationCenter = notificationCenter
+        self.applicationActivity = applicationActivity
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
         accessQueue = DispatchQueue(label: queueName)
@@ -278,7 +312,7 @@ class DefaultSession: AgentSession {
     ///   "transitions smoothly" into the new session.
     func rotateSession(previousSessionId: String? = nil) {
         // We will announce our intention to close the session
-        NotificationCenter.default.post(
+        notificationCenter.post(
             name: Self.sessionWillResetNotification,
             object: currentSessionId
         )
@@ -309,7 +343,7 @@ class DefaultSession: AgentSession {
         }
 
         // We will announce that the session closing is done
-        NotificationCenter.default.post(
+        notificationCenter.post(
             name: Self.sessionDidResetNotification,
             object: currentSessionId
         )
