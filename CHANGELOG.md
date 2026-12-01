@@ -18,6 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * HTTP spans no longer emit a negative response body size when the response length is unknown.
 * A page in an instrumented web view now asks the app for the current session as soon as it loads, and again when it returns from the back-forward cache. Before, a page that loaded after a session change used the session of the first `integrateWithBrowserRum(_:)` call for up to 5 seconds. DEMRUM-6858
 * Calling `integrateWithBrowserRum(_:)` again on the same web view no longer removes and re-adds the bridge's message handler, so a session request from the page can no longer fail during the call. DEMRUM-6858
+* Session Replay data that starts at a time no session covers is now deleted from the device. Previously, it stayed on the device: the Session Replay module processed it again at every launch, but the agent never sent it. In a launch where the agent could not read its stored sessions (for example, before the first unlock after a restart), it does not delete such data; a later launch decides with the sessions it reads then. DEMRUM-7274
+* Session Replay data that starts in the same millisecond as a new session is now sent under that session. Previously, the start was cut to whole milliseconds and fell just before the session, so the data matched the previous session or none. DEMRUM-7274
 
 ## [2.6.0] - 2026-11-19
 
