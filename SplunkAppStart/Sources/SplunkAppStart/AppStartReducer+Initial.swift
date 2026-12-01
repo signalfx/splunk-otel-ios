@@ -197,7 +197,9 @@ extension AppStartReducer {
     }
 
     /// A scene-based app can still report `.background` during its user-initiated
-    /// launch. Treat a prompt activation as cold unless the process has already
+    /// launch.
+    ///
+    /// Treat a prompt activation as cold unless the process has already
     /// entered the background, which indicates background work followed by a resume.
     private static func isEarlyForegroundActivation(
         _ evidence: Evidence,
