@@ -315,7 +315,7 @@ class DefaultSession: AgentSession {
             id: idGenerator(),
             start: timestamp
         )
-        sessionsModel.sessions.append(newSession)
+        sessionsModel.append(newSession)
         currentSession = newSession
         lastActivity = nil
         holdSessionStart(PendingSessionStart(session: newSession, previousSessionId: previousSessionId, screenName: screenName))

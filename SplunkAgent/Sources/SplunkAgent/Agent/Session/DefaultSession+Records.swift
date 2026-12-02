@@ -28,23 +28,20 @@ extension DefaultSession {
 
         session.closed = true
         session.end = timestamp
-
-        if let index = sessionsModel.sessions.firstIndex(where: { $0.id == session.id }) {
-            sessionsModel.sessions[index] = session
-        }
-
+        sessionsModel.update(session)
         sessionsModel.sync()
 
         return session
     }
 
     func closePersistedSession(at timestamp: Date) {
-        guard let index = sessionsModel.sessions.lastIndex(where: { !($0.closed ?? false) }) else {
+        guard var session = sessionsModel.sessions.last(where: { !($0.closed ?? false) }) else {
             return
         }
 
-        sessionsModel.sessions[index].closed = true
-        sessionsModel.sessions[index].end = timestamp
+        session.closed = true
+        session.end = timestamp
+        sessionsModel.update(session)
         sessionsModel.sync()
     }
 

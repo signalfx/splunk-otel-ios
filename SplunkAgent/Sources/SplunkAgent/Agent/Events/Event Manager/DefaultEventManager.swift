@@ -174,13 +174,13 @@ class DefaultEventManager: AgentEventManager {
 
     /// Sends a Session Replay data chunk under the session that covers its start.
     ///
-    /// The start is looked up at the chunk's millisecond precision, see ``sessionLookupTime(forStartUnixMs:)``.
+    /// The start is looked up at the chunk's millisecond precision, see ``sessionId(forReplayChunkStartingAt:)``.
     /// The completion tells the module what to do with the chunk. `true` lets it delete the chunk: the processor
     /// accepted the chunk, or no session covers it (see ``skipUncoveredSessionReplay(metadata:completion:)``).
     /// `false` keeps it, and the module publishes it again at the next run. For a chunk that no session covers,
     /// the completion is called synchronously, inside the module's publish call.
     private func publishSessionReplay(data: Data, metadata: Metadata, completion: @escaping (Bool) -> Void) {
-        guard let sessionId = agent.session.sessionId(for: Self.sessionLookupTime(forStartUnixMs: metadata.startUnixMs))
+        guard let sessionId = sessionId(forReplayChunkStartingAt: metadata.startUnixMs)
         else {
             skipUncoveredSessionReplay(metadata: metadata, completion: completion)
 
@@ -337,19 +337,23 @@ class DefaultEventManager: AgentEventManager {
 
 extension DefaultEventManager {
 
-    /// The time at which to look up the session of a Session Replay chunk.
+    /// The session that covers a Session Replay chunk's start, at the chunk's millisecond precision.
     ///
-    /// The module gives a chunk's start in whole milliseconds, cut down from the real start, so a session that
-    /// started in the same millisecond can start after the given start. The lookup takes the newest session that
-    /// started at or before the time it gets, so the last instant of the chunk's millisecond finds a session that
-    /// started in that millisecond, and none that started later. Other callers of the lookup keep full precision.
-    /// The computation has no integer conversion, so no start value can trap.
+    /// The module gives a chunk's start in whole milliseconds, cut down from the real start, so the real start
+    /// can be anywhere in that millisecond. A session covers the chunk when it covers part of that millisecond:
+    /// the newest session that started by the end of the millisecond and is still open then, or else the
+    /// session that is open at its beginning and whose window ends inside it. Other callers of the lookup keep
+    /// full precision. Nothing here converts to an integer, so no start value can trap.
     ///
     /// - Parameter startUnixMs: The chunk's start, in whole milliseconds since 1970.
     ///
-    /// - Returns: The last instant before the millisecond after the chunk's start.
-    private static func sessionLookupTime(forStartUnixMs startUnixMs: Int) -> Date {
-        Date(timeIntervalSince1970: ((Double(startUnixMs) + 1) / 1_000).nextDown)
+    /// - Returns: The covering session's identifier, or `nil` when no session covers the millisecond.
+    private func sessionId(forReplayChunkStartingAt startUnixMs: Int) -> String? {
+        let millisecondStart = Date(timeIntervalSince1970: Double(startUnixMs) / 1_000)
+        // The lookup counts a session's start and end as covered, so the millisecond ends at its last instant.
+        let millisecondEnd = Date(timeIntervalSince1970: ((Double(startUnixMs) + 1) / 1_000).nextDown)
+
+        return agent.session.sessionId(for: millisecondEnd) ?? agent.session.sessionId(for: millisecondStart)
     }
 
     func prepareSessionReplayIndex(sessionId: String, timestamp: Date) async -> Int? {
