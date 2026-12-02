@@ -103,35 +103,6 @@ extension AppStartReducerTests {
         }
     }
 
-    func testPromptSceneActivationBeyondMaximumDurationIsSuppressedInsteadOfWarm() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 19_250)
-        let foreground = processStart.addingTimeInterval(0.2)
-        let active = processStart.addingTimeInterval(
-            AppStartReducer.maximumAppStartDuration + 0.1
-        )
-        let result = AppStartReducer.reduce(
-            state: durationInitialState(
-                processStart: processStart,
-                launchOrigin: .background,
-                sceneLifecycleEnabled: true
-            ),
-            event: .willEnterForeground(foreground)
-        )
-        let activationResult = AppStartReducer.reduce(
-            state: result.state,
-            event: .didBecomeActive(active)
-        )
-
-        XCTAssertEqual(
-            activationResult.state,
-            .active(.suppressed(.maxDurationExceeded))
-        )
-        guard case .suppress(.maxDurationExceeded) = activationResult.action else {
-            XCTFail("Expected an overlong cold scene activation to be suppressed by the duration guard.")
-            return
-        }
-    }
-
     func testLongBackgroundResidenceIsExcludedFromWarmDuration() {
         let processStart = Date(timeIntervalSinceReferenceDate: 20_000)
         let foreground = processStart.addingTimeInterval(13 * 60 * 60)
@@ -405,9 +376,7 @@ extension AppStartReducerTests {
 
 private func durationInitialState(
     processStart: Date,
-    launchOrigin: AppStartReducer.LaunchOrigin,
-    sceneLifecycleEnabled: Bool = false,
-    backgroundEntryNotificationIsReliable: Bool = true
+    launchOrigin: AppStartReducer.LaunchOrigin
 ) -> AppStartReducer.State {
     .initial(
         AppStartReducer.Evidence(
@@ -415,9 +384,7 @@ private func durationInitialState(
             launchOrigin: launchOrigin,
             didFinishLaunching: nil,
             foregroundBoundary: nil,
-            didBecomeActive: nil,
-            sceneLifecycleEnabled: sceneLifecycleEnabled,
-            backgroundEntryNotificationIsReliable: backgroundEntryNotificationIsReliable
+            didBecomeActive: nil
         )
     )
 }
