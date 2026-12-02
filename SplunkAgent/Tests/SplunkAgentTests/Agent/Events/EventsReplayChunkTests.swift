@@ -234,6 +234,36 @@ final class EventsReplayChunkTests: XCTestCase {
         XCTAssertEqual(dataEvent.sessionId, Self.earlierSessionId)
     }
 
+    /// A session whose window ends inside the chunk's millisecond can still cover the chunk's real start.
+    ///
+    /// The earlier session's window ends 0.6 ms into the millisecond that the chunk's cut-down start names.
+    func testReplayChunkInSessionsLastMillisecondIsSentUnderThatSession() throws {
+        let startMs = Int((Date().timeIntervalSince1970 - 60) * 1_000)
+        let fixture = try makeSessionWindowFixture(endingAt: (Double(startMs) + 0.6) / 1_000)
+        let metadata = CiscoSessionReplay.Metadata(startUnixMs: startMs, endUnixMs: startMs + 1)
+
+        let deleted = expectation(description: "The agent asks the module to delete the chunk.")
+        fixture.module.onDelete = { _ in deleted.fulfill() }
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+        wait(for: [deleted], timeout: 5)
+
+        let dataEvent = try XCTUnwrap(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent as? SessionReplayDataEvent)
+        XCTAssertEqual(dataEvent.sessionId, Self.earlierSessionId)
+    }
+
+    /// A session whose window ends before the chunk's millisecond does not cover the chunk.
+    func testReplayChunkAfterSessionsLastMillisecondIsDeleted() throws {
+        let startMs = Int((Date().timeIntervalSince1970 - 60) * 1_000)
+        let fixture = try makeSessionWindowFixture(endingAt: (Double(startMs) - 0.4) / 1_000)
+        let metadata = CiscoSessionReplay.Metadata(startUnixMs: startMs, endUnixMs: startMs + 1)
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+
+        XCTAssertEqual(fixture.module.deletedMetadata, [metadata])
+        XCTAssertNil(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+    }
+
     func testReplayChunkUnderCoveringSessionIsSentThenDeleted() throws {
         let earlierStart = Date().addingTimeInterval(-60)
         let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: earlierStart)])
@@ -311,6 +341,19 @@ final class EventsReplayChunkTests: XCTestCase {
         let module = try XCTUnwrap(modulesManager.module(ofType: ReplayChunkTestModule.self))
 
         return Fixture(agent: agent, session: session, module: module, eventManager: eventManager)
+    }
+
+    /// An earlier session, two minutes old, whose lookup window ends at the given time since 1970.
+    private func makeSessionWindowFixture(endingAt windowEnd: TimeInterval) throws -> Fixture {
+        let sessionStart = Date().addingTimeInterval(-120)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: sessionStart)])
+
+        // `DefaultSession.session(for:)` accepts a session while start + length + refresh + tolerance > time
+        let session = fixture.session
+        let slack = session.sessionRefreshInterval + (session.refreshJob?.tolerance ?? 0)
+        session.testMaxSessionLength = Date(timeIntervalSince1970: windowEnd).timeIntervalSince(sessionStart) - slack
+
+        return fixture
     }
 
     /// Publishes a chunk straight to the event manager and returns its answer to the module.
