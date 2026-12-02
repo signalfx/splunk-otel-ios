@@ -58,6 +58,14 @@ public protocol SessionReplayModule: ObservableObject {
     ///
     /// If the recording is already running, then it does nothing.
     ///
+    /// The agent sends recording data only for times when it has a session. Called while there is no
+    /// session, this method holds the request, and recording starts when the next session starts; until then
+    /// ``SessionReplayModuleState/isRecording`` is `false`.
+    ///
+    /// This method runs on the calling thread. With a session, it asks the module to start
+    /// recording before it returns. A request held while there is no session starts recording on the
+    /// main thread.
+    ///
     /// - Returns: The ``SessionReplayModule`` instance for chaining further configurations.
     @discardableResult
     func start() -> any SessionReplayModule
@@ -69,6 +77,9 @@ public protocol SessionReplayModule: ObservableObject {
     /// This method is primarily used to pause the recording and does not need to call
     /// when the application exits. If the application is closed by the user,
     /// the module itself will call it.
+    ///
+    /// This method runs on the calling thread and asks the module to stop recording before it
+    /// returns. It also cancels a request that ``start()`` held while there was no session.
     ///
     /// - Returns: The ``SessionReplayModule`` instance for chaining further configurations.
     @discardableResult

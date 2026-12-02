@@ -90,8 +90,10 @@ extension SplunkRum {
     }
 
     /// Creates an operational Session Replay proxy for cross-module API tests.
+    ///
+    /// No agent session gates its recording: the proxy behaves as if a session exists.
     public static func buildTestSessionReplay() -> any SessionReplayModule {
-        SessionReplay(for: CiscoSessionReplay.SessionReplay.instance)
+        SessionReplay(for: CiscoSessionReplay.SessionReplay.instance, hasCurrentSession: { true })
     }
 
 
