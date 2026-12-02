@@ -16,13 +16,14 @@ limitations under the License.
 */
 
 import Foundation
+import OpenTelemetryApi
 import XCTest
 
 @testable import SplunkCommon
-@testable import SplunkCrashReports
+@_spi(SplunkInternal) @testable import SplunkCrashReports
 
-/// Tests for `initializeCrashReporter`, `crashReportUpdateScreenName`,
-/// and `appStateHandler` in `CrashReports.swift`.
+/// Tests for `initializeCrashReporter` and `crashReportUpdateScreenName` in `CrashReports.swift`,
+/// and `appStateHandler` in `CrashReports+Formatting.swift`.
 ///
 /// `appStateHandler(report:)` requires a `PLCrashReport` instance and
 /// can only be fully tested with real crash data. The shared-state
@@ -124,6 +125,213 @@ final class CrashReportsLifecycleTests: XCTestCase {
         let crashReports = CrashReports()
 
         XCTAssertNil(crashReports.sharedState)
+    }
+
+    func testDeviceStatsRemoveCachedIdOnEnd() {
+        let crashReports = CrashReports()
+        let mockState = MockLifecycleSharedState()
+        mockState.sessionId = "stale-session-id"
+
+        crashReports.configureCrashReporter()
+        crashReports.sharedState = mockState
+        crashReports.crashReportUpdateScreenName("Home")
+
+        let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
+        let cachedSessionExpectation = expectation(
+            for: NSPredicate { _, _ in
+                self.customData(from: crashReports)?[sessionIdKey] == "stale-session-id"
+            },
+            evaluatedWith: crashReports
+        )
+        wait(for: [cachedSessionExpectation], timeout: 2)
+
+        mockState.sessionId = ""
+        crashReports.crashReportUpdateScreenName("Home")
+
+        let removedSessionExpectation = expectation(
+            for: NSPredicate { _, _ in
+                guard let customData = self.customData(from: crashReports) else {
+                    return false
+                }
+
+                return customData[sessionIdKey] == nil
+            },
+            evaluatedWith: crashReports
+        )
+        wait(for: [removedSessionExpectation], timeout: 2)
+
+        XCTAssertNil(customData(from: crashReports)?[sessionIdKey])
+    }
+
+    func testRefreshCachedIdFollowsSessionChanges() {
+        let crashReports = CrashReports()
+        let mockState = MockLifecycleSharedState()
+
+        // Stands in for `initializeCrashReporter()`, which would enable a real crash handler.
+        crashReports.configureCrashReporter()
+        crashReports.isCrashReportingEnabled = true
+        crashReports.sharedState = mockState
+
+        mockState.sessionId = "first-session-id"
+        crashReports.refreshCachedSessionId()
+        waitForCachedSessionId("first-session-id", in: crashReports)
+
+        mockState.sessionId = "second-session-id"
+        crashReports.refreshCachedSessionId()
+        waitForCachedSessionId("second-session-id", in: crashReports)
+
+        mockState.sessionId = ""
+        crashReports.refreshCachedSessionId()
+        waitForCachedSessionId(nil, in: crashReports)
+    }
+
+    func testOffMainRefreshReachesCrashReporter() {
+        let crashReports = CrashReports()
+        let mockState = MockLifecycleSharedState()
+        mockState.sessionId = "background-session-id"
+
+        crashReports.configureCrashReporter()
+        crashReports.isCrashReportingEnabled = true
+        crashReports.sharedState = mockState
+
+        let refreshExpectation = expectation(description: "Refreshed on a background queue")
+        DispatchQueue.global(qos: .utility)
+            .async {
+                crashReports.refreshCachedSessionId()
+                refreshExpectation.fulfill()
+            }
+        wait(for: [refreshExpectation], timeout: 2)
+
+        waitForCachedSessionId("background-session-id", in: crashReports)
+    }
+
+    func testRefreshCachedIdNoWriteWhenCrashOff() {
+        let crashReports = CrashReports()
+        let mockState = MockLifecycleSharedState()
+        mockState.sessionId = "unreported-session-id"
+
+        // Configured but not enabled, as when the configuration turns crash reporting off.
+        crashReports.configureCrashReporter()
+        crashReports.sharedState = mockState
+
+        crashReports.refreshCachedSessionId()
+
+        let drainExpectation = expectation(description: "Main queue drained")
+        DispatchQueue.main.async {
+            drainExpectation.fulfill()
+        }
+        wait(for: [drainExpectation], timeout: 2)
+
+        XCTAssertNil(crashReports.crashReporter?.customData, "A crash reporter that is not enabled got custom data.")
+    }
+
+    func testQueuedDeviceStatsKeepsNewId() throws {
+        let crashReports = CrashReports()
+        let mockState = MockLifecycleSharedState()
+        mockState.sessionId = "previous-session-id"
+
+        crashReports.configureCrashReporter()
+        crashReports.isCrashReportingEnabled = true
+        crashReports.sharedState = mockState
+
+        // Queues a device stats update and waits until it has sampled the stats while the previous
+        // session is current, so its write waits on the main queue.
+        crashReports.crashReportUpdateScreenName("Home")
+        crashReports.deviceDataQueue.sync {}
+
+        let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
+        mockState.sessionId = "current-session-id"
+        crashReports.refreshCachedSessionId()
+        XCTAssertEqual(customData(from: crashReports)?[sessionIdKey], "current-session-id")
+
+        let batteryKey = CrashReportCustomDataKeys.battery.rawValue
+        let statsExpectation = expectation(
+            for: NSPredicate { _, _ in
+                self.customData(from: crashReports)?[batteryKey] != nil
+            },
+            evaluatedWith: crashReports
+        )
+        wait(for: [statsExpectation], timeout: 2)
+
+        // Runs after every write queued on the main queue so far.
+        let drainExpectation = expectation(description: "Main queue drained")
+        DispatchQueue.main.async {
+            drainExpectation.fulfill()
+        }
+        wait(for: [drainExpectation], timeout: 2)
+
+        let cachedData = try XCTUnwrap(customData(from: crashReports))
+        XCTAssertEqual(cachedData[sessionIdKey], "current-session-id", "The queued update restored the previous session ID")
+        XCTAssertEqual(cachedData[CrashReportCustomDataKeys.screenName.rawValue], "Home")
+    }
+
+    func testSessionlessCrashSpanHasNoSessionId() throws {
+        let previousProvider = OpenTelemetry.instance.tracerProvider
+        let provider = RecordingTracerProvider(stampedSessionId: "0123456789abcdef0123456789abcdef")
+        OpenTelemetry.registerTracerProvider(tracerProvider: provider)
+        defer {
+            OpenTelemetry.registerTracerProvider(tracerProvider: previousProvider)
+        }
+
+        _ = CrashReports()
+            .send(
+                crashReport: [.screenName: "Home"],
+                sharedState: MockLifecycleSharedState(),
+                timestamp: Date()
+            )
+
+        let span = try XCTUnwrap(provider.tracer.spans.first)
+        XCTAssertNil(span.attributes[CrashReportKeys.sessionId.rawValue])
+        XCTAssertEqual(span.attributes[CrashReportKeys.screenName.rawValue], .string("Home"))
+    }
+
+    func testCrashSpanKeepsCrashedSessionId() throws {
+        let previousProvider = OpenTelemetry.instance.tracerProvider
+        let provider = RecordingTracerProvider(stampedSessionId: "0123456789abcdef0123456789abcdef")
+        OpenTelemetry.registerTracerProvider(tracerProvider: provider)
+        defer {
+            OpenTelemetry.registerTracerProvider(tracerProvider: previousProvider)
+        }
+
+        _ = CrashReports()
+            .send(
+                crashReport: [.sessionId: "fedcba9876543210fedcba9876543210"],
+                sharedState: MockLifecycleSharedState(),
+                timestamp: Date()
+            )
+
+        let span = try XCTUnwrap(provider.tracer.spans.first)
+        XCTAssertEqual(span.attributes[CrashReportKeys.sessionId.rawValue], .string("fedcba9876543210fedcba9876543210"))
+    }
+
+
+    // MARK: - Helpers
+
+    /// Waits until the crash reporter's custom data holds the expected session ID, or none.
+    private func waitForCachedSessionId(_ sessionId: String?, in crashReports: CrashReports) {
+        let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
+        let cachedExpectation = expectation(
+            for: NSPredicate { _, _ in
+                guard let customData = self.customData(from: crashReports) else {
+                    return false
+                }
+
+                return customData[sessionIdKey] == sessionId
+            },
+            evaluatedWith: crashReports
+        )
+        wait(for: [cachedExpectation], timeout: 2)
+    }
+
+    private func customData(from crashReports: CrashReports) -> [String: String]? {
+        guard let data = crashReports.crashReporter?.customData else {
+            return nil
+        }
+
+        return try? NSKeyedUnarchiver.unarchivedObject(
+            ofClasses: [NSDictionary.self, NSString.self],
+            from: data
+        ) as? [String: String]
     }
 }
 

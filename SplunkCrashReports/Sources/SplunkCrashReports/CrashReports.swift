@@ -43,7 +43,10 @@ public class CrashReports {
     /// A reference to the Module's data publishing callback.
     var crashReportDataConsumer: ((CrashReportsMetadata, String) -> Void)?
 
-    /// Requests confirmation that the emitted crash span has reached durable storage.
+    /// Emits the crash span and reports whether the pending report can be deleted.
+    ///
+    /// It reports success once the span is stored, and also when the session policy drops the span,
+    /// as it does for a report with no session ID. Either way the pending report is then deleted.
     package var crashReportPersistenceHandler: CrashReportPersistenceHandler?
 
 
@@ -51,17 +54,28 @@ public class CrashReports {
 
     var crashReporter: SPLKPLCrashReporter?
 
+    /// Whether ``initializeCrashReporter()`` enabled PLCrashReporter.
+    ///
+    /// Set once during installation, before the agent first refreshes the session ID. Tests set it
+    /// to check the custom data without enabling a crash reporter.
+    var isCrashReportingEnabled = false
+
+    /// Test seams for ``initializeCrashReporter()``: a debugger can be attached to a test run, and only one
+    /// PLCrashReporter can be enabled in a process. `nil` uses the real check and the real enabling.
+    var debuggerCheck: (() -> Bool)?
+    var enableCrashHandler: (() throws -> Void)?
+
     let persistenceLock = NSLock()
     var isAwaitingPersistence = false
 
     var crashSpanName: String = CrashReportConstants.defaultSpanName
 
-    /// Storage of periodically sampled device data.
+    /// Data for a future crash report, accessed on the main thread, which serializes the writes to PLCrashReporter.
     private var deviceDataDictionary: [String: String] = [:]
     private var dataUpdateTimer: Timer?
 
-    /// Serial queue for thread-safe access to deviceDataDictionary.
-    private let deviceDataQueue = DispatchQueue(label: "com.splunk.crashreports.devicedata", qos: .utility)
+    /// Serial queue that samples the device stats off the main thread.
+    let deviceDataQueue = DispatchQueue(label: "com.splunk.crashreports.devicedata", qos: .utility)
 
 
     // MARK: - Module methods
@@ -186,7 +200,15 @@ public class CrashReports {
             return false
         }
 
-        guard !isDebuggerAttached() else {
+        let debuggerAttached: Bool
+        if let debuggerCheck {
+            debuggerAttached = debuggerCheck()
+        }
+        else {
+            debuggerAttached = isDebuggerAttached()
+        }
+
+        guard !debuggerAttached else {
             logger.log(level: .warn) {
                 "Could not enable crash reporter: Debugger Attached."
             }
@@ -194,7 +216,12 @@ public class CrashReports {
         }
 
         do {
-            try crashReporter?.enableAndReturnError()
+            if let enableCrashHandler {
+                try enableCrashHandler()
+            }
+            else {
+                try crashReporter?.enableAndReturnError()
+            }
         }
         catch {
             logger.log(level: .error) {
@@ -203,10 +230,12 @@ public class CrashReports {
             return false
         }
 
-        // Load CFBundleVersion. Only need to do this at install
-        // as it cannot change without reloading the app
+        // Load CFBundleVersion. Only need to do this at install as it cannot change
+        // without reloading the app. Written before any main-thread update is scheduled.
         deviceDataDictionary[CrashReportCustomDataKeys.buildId.rawValue] =
             Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+
+        isCrashReportingEnabled = true
 
         // async in order to load session.id
         DispatchQueue.main.async { [weak self] in
@@ -219,17 +248,6 @@ public class CrashReports {
 
     // MARK: - Private methods
 
-
-    /// Updates the span name with report data.
-    ///
-    /// Only updates if the provided name is not empty.
-    func updateSpanName(_ name: String) {
-        guard !name.isEmpty else {
-            return
-        }
-
-        crashSpanName = name
-    }
 
     /// Returns true if debugger is attached.
     private func isDebuggerAttached() -> Bool {
@@ -256,38 +274,46 @@ public class CrashReports {
 
     /// Device stats handler.
     ///
-    /// This added device stats and Session ID to PLCrashReporter
-    /// so that it will be included in a future crash report.
+    /// Samples the device stats off the main thread, then adds them to PLCrashReporter
+    /// with the session ID, so that they are included in a future crash report.
     private func updateDeviceStats() {
         deviceDataQueue.async {
-            do {
-                if let sessionId = self.sharedState?.sessionId {
-                    self.deviceDataDictionary[CrashReportCustomDataKeys.sessionId.rawValue] = sessionId
-                }
-                self.deviceDataDictionary[CrashReportCustomDataKeys.battery.rawValue] = CrashReportDeviceStats.batteryLevel
-                self.deviceDataDictionary[CrashReportCustomDataKeys.disk.rawValue] = CrashReportDeviceStats.freeDiskSpace
-                self.deviceDataDictionary[CrashReportCustomDataKeys.memory.rawValue] = CrashReportDeviceStats.freeMemory
-                let customData = try NSKeyedArchiver.archivedData(
-                    withRootObject: self.deviceDataDictionary,
-                    requiringSecureCoding: false
-                )
+            let batteryLevel = CrashReportDeviceStats.batteryLevel
+            let freeDiskSpace = CrashReportDeviceStats.freeDiskSpace
+            let freeMemory = CrashReportDeviceStats.freeMemory
 
-                // Update crash reporter on main queue since it might touch UI-related properties
-                DispatchQueue.main.async {
-                    self.crashReporter?.customData = customData
-                }
+            DispatchQueue.main.async {
+                self.deviceDataDictionary[CrashReportCustomDataKeys.battery.rawValue] = batteryLevel
+                self.deviceDataDictionary[CrashReportCustomDataKeys.disk.rawValue] = freeDiskSpace
+                self.deviceDataDictionary[CrashReportCustomDataKeys.memory.rawValue] = freeMemory
+                self.updateCustomData()
             }
-            catch {
-                // We have failed to archive the custom data dictionary.
-                self.logger.log(level: .warn) {
-                    "Failed to add the device stats to the crash reports data."
-                }
+        }
+    }
+
+    /// Adds the current session ID and the collected data to PLCrashReporter.
+    ///
+    /// Runs on the main thread and reads the session ID at the write, so an earlier queued write cannot restore a previous ID.
+    func updateCustomData() {
+        // With no session the ID is removed, so a later crash does not take the previous one.
+        deviceDataDictionary[CrashReportCustomDataKeys.sessionId.rawValue] = sharedState?.currentSessionId
+
+        do {
+            crashReporter?.customData = try NSKeyedArchiver.archivedData(
+                withRootObject: deviceDataDictionary,
+                requiringSecureCoding: false
+            )
+        }
+        catch {
+            // We have failed to archive the custom data dictionary.
+            logger.log(level: .warn) {
+                "Failed to add the device stats to the crash reports data."
             }
         }
     }
 
     public func crashReportUpdateScreenName(_ screenName: String) {
-        deviceDataQueue.async {
+        DispatchQueue.main.async {
             self.deviceDataDictionary[CrashReportCustomDataKeys.screenName.rawValue] = screenName
         }
         updateDeviceStats()
@@ -299,19 +325,6 @@ public class CrashReports {
         dataUpdateTimer = Timer.scheduledTimer(withTimeInterval: repeatSeconds, repeats: true) { _ in
             self.updateDeviceStats()
         }
-    }
-
-    /// AppState handler.
-    func appStateHandler(report: SPLKPLCrashReport) -> String {
-        var appState = CrashReportConstants.unknownValue
-        if let sharedState {
-            let timebasedAppState =
-                sharedState.applicationState(for: report.systemInfo.timestamp)
-                ?? CrashReportConstants.unknownValue
-
-            appState = timebasedAppState
-        }
-        return appState
     }
 
     func send(
@@ -332,6 +345,15 @@ public class CrashReports {
 
         for (key, value) in crashReport {
             crashSpan.clearAndSetAttribute(key: key.rawValue, value: toAttributeValue(value))
+        }
+
+        // The session ID stamped at span start belongs to the reporting launch, not the crash.
+        if crashReport[.sessionId] == nil {
+            crashSpan.setAttribute(key: CrashReportKeys.sessionId.rawValue, value: nil)
+
+            logger.log(level: .debug) {
+                "The pending crash report has no session ID, so it is dropped."
+            }
         }
 
         crashSpan.end(time: timestamp)
