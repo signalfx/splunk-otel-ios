@@ -20,6 +20,11 @@ import XCTest
 
 @testable import SplunkAgent
 
+#if os(iOS) || os(tvOS) || os(visionOS)
+    import UIKit
+#endif
+
+
 final class SessionsModelTests: XCTestCase {
 
     // MARK: - Private
@@ -173,7 +178,90 @@ final class SessionsModelTests: XCTestCase {
     }
 
 
+    // MARK: - Stored sessions that cannot be read
+
+    #if os(iOS) || os(tvOS) || os(visionOS)
+
+        /// A launch that reads nothing while protected data is unavailable writes nothing over the stored list.
+        ///
+        /// When protected data becomes available, it reads the stored list, closes its open record and adds this
+        /// run's sessions.
+        func testUnreadableStorageHoldsWritesUntilProtectedDataIsAvailable() throws {
+            let earlier = Self.wholeSecondSession(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", startingAgo: 60, closed: nil)
+            let current = Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil)
+            let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: "heldWritesTest", storing: [earlier])
+            let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
+            let notificationCenter = NotificationCenter()
+
+            let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) { .unavailable }
+            sessionModel.append(current)
+            sessionModel.sync()
+
+            XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [earlier])
+
+            unreadableStorage.isReadable = true
+            notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+
+            var closedEarlier = earlier
+            closedEarlier.closed = true
+            XCTAssertEqual(sessionModel.sessions, [closedEarlier, current])
+            XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [closedEarlier, current])
+        }
+
+        /// Protected data became available, but the storage still reads nothing, so the stored list is kept.
+        func testHeldWritesStayHeldWhenStorageStillReadsNothing() throws {
+            let earlier = Self.wholeSecondSession(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", startingAgo: 60, closed: true)
+            let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: "stillUnreadableTest", storing: [earlier])
+            let notificationCenter = NotificationCenter()
+
+            let sessionModel = SessionsModel(
+                storage: UnreadableKeyValueStorage(wrapping: storage),
+                notificationCenter: notificationCenter
+            ) { .unavailable }
+            sessionModel.append(Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil))
+
+            notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            sessionModel.sync()
+
+            XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [earlier])
+        }
+
+    #endif
+
+    /// Reading nothing while protected data is available means nothing is stored, as at a first launch.
+    func testEmptyReadWithProtectedDataAvailableWritesAtOnce() throws {
+        let current = Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil)
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "firstLaunchTest")
+
+        let sessionModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter()) { .available }
+        sessionModel.append(current)
+        sessionModel.sync()
+
+        XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [current])
+    }
+
+    /// A stored value that does not decode never becomes readable, so the next save replaces it.
+    func testUndecodableStoredListIsReplacedAtOnce() throws {
+        let current = Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil)
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "undecodableReplacedTest")
+        try storage.update("not a session history", forKey: storageKey)
+
+        let sessionModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter()) { .unavailable }
+        sessionModel.append(current)
+        sessionModel.sync()
+
+        XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [current])
+    }
+
+
     // MARK: - Sample data
+
+    /// A session that starts a whole number of seconds ago, so its date survives the round trip through storage.
+    private static func wholeSecondSession(id: String, startingAgo seconds: TimeInterval, closed: Bool?) -> SessionItem {
+        let start = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - seconds).rounded(.down))
+
+        return SessionItem(id: id, start: start, closed: closed)
+    }
 
     private func buildSampleData() -> [SessionItem] {
         // 1.5 Months ago

@@ -183,13 +183,11 @@ final class EventsReplayChunkTests: XCTestCase {
     }
 
 
-    /// Pins today's behavior across two launches; the guard cannot bring back sessions that a launch overwrote.
+    /// A launch that cannot read the stored sessions does not write over them, so the next launch sends the chunk.
     ///
-    /// Launch A cannot read the stored sessions (as before the first unlock after a restart), so it keeps the chunk.
-    /// But launch A still stores its own sessions over the earlier ones. Launch B reads that list, finds no session
-    /// for the chunk and deletes it. Not writing over unread sessions is a separate fix; when it lands, launch B
-    /// sends the chunk and this test changes.
-    func testReplayChunkOfSessionsOverwrittenByUnreadLaunchIsDeletedAtNextLaunch() throws {
+    /// Launch A cannot read the stored sessions, as before the first unlock after a restart, so it keeps the chunk
+    /// and writes nothing over the stored sessions. Launch B reads the earlier session and sends the chunk under it.
+    func testReplayChunkOfUnreadLaunchIsSentAtNextLaunch() throws {
         let earlierStart = Date().addingTimeInterval(-60)
         let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(
             named: Self.storageName,
@@ -197,19 +195,27 @@ final class EventsReplayChunkTests: XCTestCase {
         )
         let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(30))
 
-        // Launch A: the stored sessions cannot be read, but its writes reach them
-        let launchA = try makeFixture(storage: UnreadableKeyValueStorage(wrapping: storage))
+        // Launch A: the stored sessions cannot be read, and protected data is not available
+        let launchA = try makeFixture(storage: UnreadableKeyValueStorage(wrapping: storage)) { .unavailable }
         XCTAssertFalse(launchA.session.didReadStoredSessions, "Precondition: launch A read nothing.")
         XCTAssertEqual(publishAnswer(of: launchA.eventManager, for: metadata), false)
 
-        // Launch B: reads the list that launch A stored, which no longer has the earlier session
+        // Launch B: reads the earlier session, which launch A did not write over
         let launchB = try makeFixture(storage: storage)
-        XCTAssertTrue(launchB.session.didReadStoredSessions, "Precondition: launch B read a stored list.")
-        XCTAssertNil(launchB.session.sessionId(for: metadata.timestamp), "Precondition: the earlier session is gone.")
+        XCTAssertEqual(
+            launchB.session.sessionId(for: metadata.timestamp),
+            Self.earlierSessionId,
+            "Precondition: launch B finds the earlier session."
+        )
+
+        let deleted = expectation(description: "The agent asks the module to delete the chunk after sending it.")
+        launchB.module.onDelete = { _ in deleted.fulfill() }
 
         launchB.module.publish(metadata: metadata, data: Data([0x01]))
+        wait(for: [deleted], timeout: 5)
 
-        XCTAssertEqual(launchB.module.deletedMetadata, [metadata])
+        let dataEvent = try XCTUnwrap(launchB.eventManager.sessionReplayProcessor.storedLastProcessedEvent as? SessionReplayDataEvent)
+        XCTAssertEqual(dataEvent.sessionId, Self.earlierSessionId)
     }
 
 
@@ -314,13 +320,21 @@ final class EventsReplayChunkTests: XCTestCase {
     }
 
     /// Builds an agent, as at an app launch, whose session reads and writes its sessions in the given storage.
-    private func makeFixture(storage: KeyValueStorage) throws -> Fixture {
+    ///
+    /// The session list hears no availability notifications; `protectedDataState` says whether protected data
+    /// is available.
+    private func makeFixture(
+        storage: KeyValueStorage,
+        protectedDataState: @escaping () -> ProtectedDataState = { .available }
+    ) throws -> Fixture {
         // Building the event manager registers its tracer provider globally
         restoreOpenTelemetryGlobalsAtTeardown()
 
+        let sessionsModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter(), protectedDataState: protectedDataState)
+
         // As at a launch with the default `allowBackgroundSessionCreation` (`true`): activation creates the session
         let session = DefaultSession(
-            sessionsModel: SessionsModel(storage: storage),
+            sessionsModel: sessionsModel,
             allowBackgroundSessionCreation: true,
             applicationActivity: { .active },
             scheduleDeadline: { _, _ in nil }
