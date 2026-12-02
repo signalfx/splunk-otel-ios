@@ -19,7 +19,7 @@ import Foundation
 
 @testable import SplunkAgent
 
-/// A key-value storage that reads nothing but passes every write to the storage it wraps.
+/// A key-value storage that reads nothing until it is made readable, and passes every write to the storage it wraps.
 ///
 /// It stands for `UserDefaults` that cannot be read yet, as before the first unlock after a restart,
 /// while the writes of that launch still reach the stored values.
@@ -28,6 +28,12 @@ final class UnreadableKeyValueStorage: KeyValueStorage {
     // MARK: - Private
 
     private let wrapped: KeyValueStorage
+
+
+    // MARK: - Public
+
+    /// Whether reads reach the wrapped storage, as after the first unlock.
+    var isReadable = false
 
 
     // MARK: - Initialization
@@ -43,8 +49,12 @@ final class UnreadableKeyValueStorage: KeyValueStorage {
         try wrapped.insert(value, forKey: key)
     }
 
-    func read<T: Codable>(forKey _: String) throws -> T? {
-        nil
+    func read<T: Codable>(forKey key: String) throws -> T? {
+        guard isReadable else {
+            return nil
+        }
+
+        return try wrapped.read(forKey: key)
     }
 
     func update(_ value: Codable, forKey key: String) throws {

@@ -246,8 +246,8 @@ class DefaultEventManager: AgentEventManager {
     ///
     /// This holds only when the stored sessions were read at start. Otherwise an earlier session may still
     /// cover the chunk, so the module keeps it in this run. A later run decides with the sessions it reads
-    /// then. This run still stores its own sessions over the earlier ones, so a later run may find no session
-    /// for the chunk and delete it.
+    /// then. This run does not write over the earlier sessions it could not read (see ``SessionsModel``), so
+    /// that later run still finds them.
     private func skipUncoveredSessionReplay(metadata: Metadata, completion: @escaping (Bool) -> Void) {
         // The user activity inside the chunk's bounds can be sent only with this chunk. A kept chunk is offered
         // again only in a later run, whose collector does not hold this activity. Activity on a bound stays for
