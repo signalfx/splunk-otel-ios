@@ -59,8 +59,9 @@ limitations under the License.
             #expect(session.currentSessionId == sessionId)
             #expect(resets.postCount == 0)
 
-            // The installation starts the check once it has set up the agent
-            await QueueTurns.onOwnQueue {
+            // The installation starts the check once it has set up the agent. The caller is blocked, so the
+            // check's read on the main queue runs after the whole installation, not between its steps.
+            QueueTurns.onOwnQueueBlockingCaller {
                 DefaultSessionTestBuilder.activateDiscardingCreation(session)
             }
             await QueueTurns.mainQueueTurn()
