@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import ADEUMInstrumentation
 import OpenTelemetryApi
 import SplunkAgent
 import SplunkNetwork
@@ -26,7 +27,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // MARK: - Application lifecycle
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        startAppDynamicsIfConfigured()
 
         // Alternative deprecated Builder setup
         //        let builder = SplunkRumBuilder(
@@ -97,6 +98,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         SplunkRum.shared.globalAttributes[string: "secret"] = "Red bull"
 
         return true
+    }
+
+    private func startAppDynamicsIfConfigured() {
+        // Set APPDYNAMICS_EUM_APP_KEY in the local Xcode Run scheme for the coexistence check.
+        guard let appKey = ProcessInfo.processInfo.environment["APPDYNAMICS_EUM_APP_KEY"], !appKey.isEmpty else {
+            return
+        }
+
+        let configuration = ADEumAgentConfiguration(appKey: appKey)
+        configuration.crashReportingEnabled = false
+        ADEumInstrumentation.initWith(configuration)
     }
 
     func application(
