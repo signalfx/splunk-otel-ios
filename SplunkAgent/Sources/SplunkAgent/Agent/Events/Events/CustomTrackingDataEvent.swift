@@ -40,19 +40,23 @@ struct CustomTrackingDataEvent: AgentEvent {
 
     // MARK: - Initialization
 
+    /// Creates the event in the session that is current when it is published.
+    ///
+    /// With no current session, `sessionId` is set to `noSessionId`, so the
+    /// event is dropped rather than taking a session created before it is converted to a span.
     init(metadata: CustomTrackingMetadata, data: CustomTrackingData, sessionId: String?) {
         domain = "data"
         name = data.name
         instrumentationScope = "com.splunk.rum.customtracking"
         component = data.component
-        self.sessionId = sessionId
+        self.sessionId = sessionId ?? Self.noSessionId
         timestamp = metadata.timestamp
         attributes = data.attributes
 
         body = nil
         if sessionId == nil {
-            internalLogger.log(level: .warn) {
-                "sessionId is nil for CustomTrackingDataEvent"
+            internalLogger.log(level: .debug) {
+                "The custom event has no current session, so it is dropped."
             }
         }
     }

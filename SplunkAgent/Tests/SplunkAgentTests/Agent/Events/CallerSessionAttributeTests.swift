@@ -35,6 +35,7 @@ import XCTest
 final class CallerSessionAttributeTests: XCTestCase {
     private static let agentSessionId = "0123456789abcdef0123456789abcdef"
     private static let savedSessionId = "fedcba9876543210fedcba9876543210"
+    private static let laterSessionId = "00112233445566778899aabbccddeeff"
 
 
     // MARK: - Custom events and errors
@@ -73,6 +74,18 @@ final class CallerSessionAttributeTests: XCTestCase {
         XCTAssertEqual(exported.count, 1)
         XCTAssertNil(exported.first?.attributes["session.previous_id"])
         XCTAssertEqual(exported.first?.attributes["plan"], .string("pro"))
+    }
+
+    func testSessionlessCustomEventCallerIdDropped() {
+        let event = makeCustomEvent(sessionId: nil, attributes: ["session.id": .string(Self.savedSessionId)])
+        XCTAssertEqual(event.sessionId, CustomTrackingDataEvent.noSessionId)
+
+        let exported = export(event, currentSessionId: Self.laterSessionId)
+
+        XCTAssertTrue(
+            exported.isEmpty,
+            "A custom event that found no session was exported under \(exported.first?.attributes["session.id"]?.description ?? "")"
+        )
     }
 
 

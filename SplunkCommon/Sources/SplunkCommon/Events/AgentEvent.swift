@@ -41,6 +41,9 @@ public protocol AgentEvent {
     ///
     /// Current session's session id is added automatically to all signals if this property is `nil`.
     /// Also the automatically added session id does not overwrite this custom session id, if not `nil`.
+    ///
+    /// Set it to `noSessionId` for an event that has no session. The event then keeps no session and is
+    /// dropped, instead of taking whatever session is current when it is converted to a span.
     var sessionId: String? { get set }
 
     /// Event timestamp. The time at which the event occured.
@@ -51,4 +54,15 @@ public protocol AgentEvent {
 
     /// Event body, enclosed in `EventAttributeValue`.
     var body: EventAttributeValue? { get set }
+}
+
+extension AgentEvent {
+
+    /// The session ID of an event that looked up its session and found none.
+    ///
+    /// It overwrites the session ID stamped when the event is converted to a span, and it is not a
+    /// generated session ID, so the session policy drops that span.
+    package static var noSessionId: String {
+        ""
+    }
 }
