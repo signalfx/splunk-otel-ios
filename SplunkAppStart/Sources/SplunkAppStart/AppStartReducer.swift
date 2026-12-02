@@ -148,6 +148,7 @@ enum AppStartReducer {
         var hybridHandoff: HybridHandoff = .notReceived
         var didEnterBackground = false
         var sceneLifecycleEnabled = false
+        var backgroundEntryNotificationIsReliable = false
     }
 
 

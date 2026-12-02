@@ -86,6 +86,39 @@ extension AppStartReducerTests {
         XCTAssertEqual(span.end, active)
     }
 
+    func testSceneBackgroundLaunchWithoutReliableBackgroundNotificationRemainsWarm() {
+        let processStart = Date(timeIntervalSinceReferenceDate: 6_275)
+        let launch = processStart.addingTimeInterval(0.1)
+        let foreground = processStart.addingTimeInterval(1)
+        let active = processStart.addingTimeInterval(1.4)
+        var state = provenanceInitialState(
+            processStart: processStart,
+            sceneLifecycleEnabled: true,
+            backgroundEntryNotificationIsReliable: false
+        )
+
+        for event in [
+            AppStartReducer.Event.didFinishLaunching(launch, .background),
+            .willEnterForeground(foreground)
+        ] {
+            state = AppStartReducer.reduce(state: state, event: event).state
+        }
+
+        let result = AppStartReducer.reduce(
+            state: state,
+            event: .didBecomeActive(active)
+        )
+
+        guard case let .send(span) = result.action else {
+            XCTFail("Expected a background launch without a reliable background notification to emit warm AppStart.")
+            return
+        }
+
+        XCTAssertEqual(span.type, .warm)
+        XCTAssertEqual(span.start, foreground)
+        XCTAssertEqual(span.end, active)
+    }
+
     func testPromptActivationInNonSceneAppRemainsWarm() {
         let processStart = Date(timeIntervalSinceReferenceDate: 6_300)
         let launch = processStart.addingTimeInterval(0.1)
@@ -336,7 +369,8 @@ extension AppStartTests {
 
 private func provenanceInitialState(
     processStart: Date,
-    sceneLifecycleEnabled: Bool = false
+    sceneLifecycleEnabled: Bool = false,
+    backgroundEntryNotificationIsReliable: Bool = true
 ) -> AppStartReducer.State {
     .initial(
         AppStartReducer.Evidence(
@@ -345,7 +379,8 @@ private func provenanceInitialState(
             didFinishLaunching: nil,
             foregroundBoundary: nil,
             didBecomeActive: nil,
-            sceneLifecycleEnabled: sceneLifecycleEnabled
+            sceneLifecycleEnabled: sceneLifecycleEnabled,
+            backgroundEntryNotificationIsReliable: backgroundEntryNotificationIsReliable
         )
     )
 }
