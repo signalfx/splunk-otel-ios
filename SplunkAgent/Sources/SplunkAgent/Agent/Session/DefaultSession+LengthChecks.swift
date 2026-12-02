@@ -42,23 +42,4 @@ extension DefaultSession {
 
         return unitTest ?? configuration ?? defaultValue
     }
-
-
-    // MARK: - Length checks
-
-    func isSessionTooLong() -> Bool {
-        let sessionLength = Date().timeIntervalSince(currentSession.start)
-        return sessionLength > maxSessionLength
-    }
-
-    func isInBackgroundTooLong() -> Bool {
-        guard
-            let enterBackground
-        else {
-            return false
-        }
-
-        let timeInBackground = Date().timeIntervalSince(enterBackground)
-        return timeInBackground > sessionTimeout
-    }
 }

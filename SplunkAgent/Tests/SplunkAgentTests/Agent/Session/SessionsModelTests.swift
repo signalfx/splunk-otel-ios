@@ -87,6 +87,7 @@ final class SessionsModelTests: XCTestCase {
 
         XCTAssertTrue(sessionModel.sessions.isEmpty)
         XCTAssertFalse(sessionModel.didReadStoredSessions)
+        XCTAssertNotNil(sessionModel.readFailure)
     }
 
 

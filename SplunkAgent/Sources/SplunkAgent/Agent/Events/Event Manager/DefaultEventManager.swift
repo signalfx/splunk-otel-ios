@@ -341,15 +341,15 @@ extension DefaultEventManager {
     ///
     /// The module gives a chunk's start in whole milliseconds, cut down from the real start, so a session that
     /// started in the same millisecond can start after the given start. The lookup takes the newest session that
-    /// started before the time it gets, so the first instant of the next millisecond finds a session that started
-    /// in the chunk's millisecond, and none that started later. Other callers of the lookup keep full precision.
+    /// started at or before the time it gets, so the last instant of the chunk's millisecond finds a session that
+    /// started in that millisecond, and none that started later. Other callers of the lookup keep full precision.
     /// The computation has no integer conversion, so no start value can trap.
     ///
     /// - Parameter startUnixMs: The chunk's start, in whole milliseconds since 1970.
     ///
-    /// - Returns: The first instant of the millisecond after the chunk's start.
+    /// - Returns: The last instant before the millisecond after the chunk's start.
     private static func sessionLookupTime(forStartUnixMs startUnixMs: Int) -> Date {
-        Date(timeIntervalSince1970: (Double(startUnixMs) + 1) / 1_000)
+        Date(timeIntervalSince1970: ((Double(startUnixMs) + 1) / 1_000).nextDown)
     }
 
     func prepareSessionReplayIndex(sessionId: String, timestamp: Date) async -> Int? {

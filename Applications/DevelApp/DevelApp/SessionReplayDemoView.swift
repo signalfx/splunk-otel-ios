@@ -29,7 +29,7 @@ struct SessionReplayDemoView: View {
     // MARK: - Identifiers
 
     @State
-    private var sessionId = SplunkRum.shared.session.state.id
+    private var sessionId = SplunkRum.shared.session.state.id ?? ""
 
     @State
     private var userTrackingMode = SplunkRum.shared.user.state.trackingMode
@@ -99,10 +99,9 @@ struct SessionReplayDemoView: View {
         }
         .padding()
         .onReceive(sessionPublisher) { output in
-            if let currentSessionId = output.object as? String {
-                withAnimation {
-                    sessionId = currentSessionId
-                }
+            // A `nil` object means that the session ended without a replacement.
+            withAnimation {
+                sessionId = output.object as? String ?? ""
             }
         }
     }

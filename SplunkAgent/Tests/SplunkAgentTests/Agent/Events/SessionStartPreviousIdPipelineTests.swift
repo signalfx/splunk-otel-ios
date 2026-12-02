@@ -44,7 +44,7 @@ final class SessionStartPreviousIdPipelineTests: XCTestCase {
 
         let agent = try AgentTestBuilder.build(with: ConfigurationTestBuilder.buildDefault())
         stopAtTeardown(agent)
-        let sessionId = agent.currentSession.currentSessionId
+        let sessionId = try XCTUnwrap(agent.currentSession.currentSessionId)
 
         let exporter = RecordingTraceExporter()
         let traceProcessor = OTLPTraceProcessor(
@@ -76,18 +76,21 @@ final class SessionStartPreviousIdPipelineTests: XCTestCase {
 
         let configuration = try ConfigurationTestBuilder.buildDefault()
         let session = DefaultSession(
-            sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
+            sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)),
+            notificationCenter: NotificationCenter(),
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
         )
         let agent = try AgentTestBuilder.build(with: configuration, session: session)
         let eventManager = try MockEventManager(with: configuration, agent: agent)
         agent.eventManager = eventManager
         stopAtTeardown(agent)
-        let firstSessionId = session.currentSessionId
+        let firstSessionId = try XCTUnwrap(session.currentSessionId)
 
         // The linked session starts on one screen; its first telemetry comes from another.
         agent.runtimeAttributes.updateScreenName("StartScreen")
         session.rotateSession(previousSessionId: firstSessionId)
-        let rotatedSessionId = session.currentSessionId
+        let rotatedSessionId = try XCTUnwrap(session.currentSessionId)
         agent.runtimeAttributes.updateScreenName("LaterScreen")
 
         // The pipeline `DefaultEventManager` builds, with a recorder in place of the background exporter.

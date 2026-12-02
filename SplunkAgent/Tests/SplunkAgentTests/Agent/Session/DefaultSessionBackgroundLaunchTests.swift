@@ -344,7 +344,7 @@ limitations under the License.
                 applicationActivity: state?.read ?? DefaultSession.currentApplicationActivity
             )
             session.testSessionTimeout = 60
-            session.startTimeoutIfInstalledInBackground()
+            DefaultSessionTestBuilder.activateDiscardingCreation(session)
 
             return session
         }

@@ -94,7 +94,12 @@ final class ConfigurationHandler: AgentConfigurationHandler, ObservableObject {
 
         do {
             let remoteConfiguration = try RemoteConfiguration.decode(data)
+            let previousLimits = (configuration.sessionTimeout, configuration.maxSessionLength)
             configuration.mergeRemote(remoteConfiguration)
+
+            if (configuration.sessionTimeout, configuration.maxSessionLength) != previousLimits {
+                NotificationCenter.default.post(name: Self.sessionLimitsDidChangeNotification, object: self)
+            }
         }
         catch {
             logger.log(level: .info) {
@@ -102,4 +107,18 @@ final class ConfigurationHandler: AgentConfigurationHandler, ObservableObject {
             }
         }
     }
+}
+
+
+extension ConfigurationHandler {
+
+    // MARK: - Notifications
+
+    /// Posted after a remote configuration changes the session timeout or the maximum session length.
+    ///
+    /// It can be posted on any thread. The `object` of the notification is the handler. There is no
+    /// `userInfo` dictionary.
+    static let sessionLimitsDidChangeNotification = Notification.Name(
+        PackageIdentifier.default(named: "session-limits-did-change")
+    )
 }

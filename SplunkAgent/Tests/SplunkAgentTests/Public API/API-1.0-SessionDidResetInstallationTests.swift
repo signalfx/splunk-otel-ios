@@ -30,7 +30,7 @@ final class SessionDidResetInstallationTests: XCTestCase {
     /// What an observer saw in a did-reset notification.
     private struct Observation {
         let sessionId: String?
-        let sharedSessionId: String
+        let sharedSessionId: String?
         let installReturned: Bool
         let isMainThread: Bool
     }
@@ -67,7 +67,7 @@ final class SessionDidResetInstallationTests: XCTestCase {
         let agent = try SplunkRum.install(with: ConfigurationTestBuilder.buildDefault())
         lock.withLock { installReturned = true }
 
-        let sessionId = agent.session.state.id
+        let sessionId = try XCTUnwrap(agent.session.state.id)
         let ownObservations = observations(of: sessionId)
         let observation = try XCTUnwrap(ownObservations.first, "The first did-reset was not posted.")
 
@@ -98,7 +98,7 @@ final class SessionDidResetInstallationTests: XCTestCase {
         drainMainQueue()
 
         let agent = try XCTUnwrap(installResult).get()
-        let sessionId = agent.session.state.id
+        let sessionId = try XCTUnwrap(agent.session.state.id)
         let ownObservations = observations(of: sessionId)
         let observation = try XCTUnwrap(ownObservations.first, "The first did-reset was not posted.")
 
@@ -117,7 +117,7 @@ final class SessionDidResetInstallationTests: XCTestCase {
         let sameAgent = try SplunkRum.install(with: configuration)
 
         XCTAssertTrue(agent === sameAgent)
-        XCTAssertEqual(observations(of: agent.session.state.id).count, 1)
+        XCTAssertEqual(try observations(of: XCTUnwrap(agent.session.state.id)).count, 1)
     }
 
 
@@ -172,7 +172,7 @@ final class SessionDidResetInstallationTests: XCTestCase {
             stopAtTeardown(agent)
 
             let session = try XCTUnwrap(agent.currentSession as? DefaultSession)
-            let initialId = session.currentSessionId
+            let initialId = try XCTUnwrap(session.currentSessionId)
 
             // The session has been in the background for longer than its timeout
             session.testSessionTimeout = 0
@@ -195,7 +195,7 @@ final class SessionDidResetInstallationTests: XCTestCase {
             lock.withLock { installReturned = true }
 
             let session = try XCTUnwrap(agent.currentSession as? DefaultSession)
-            let initialId = session.currentSessionId
+            let initialId = try XCTUnwrap(session.currentSessionId)
 
             // The session has been in the background for longer than its timeout
             session.testSessionTimeout = 0
@@ -203,7 +203,7 @@ final class SessionDidResetInstallationTests: XCTestCase {
             NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
             session.testSessionTimeout = nil
 
-            let newId = session.currentSessionId
+            let newId = try XCTUnwrap(session.currentSessionId)
             XCTAssertNotEqual(newId, initialId, "Install starts refreshing the session.")
             XCTAssertEqual(
                 recorder.posts(naming: [initialId, newId]),

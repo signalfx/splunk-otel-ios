@@ -25,40 +25,57 @@ final class DefaultSessionTestBuilder {
 
     /// Builds a session with clean storage.
     ///
-    /// - Parameters:
-    ///   - named: The name of the test, which keys the session's storage.
-    ///   - startsRefreshing: Whether the session starts refreshing, as `SplunkRum.install` makes it do.
+    /// The session sees an active app, so activation on the main thread creates it at once. It makes no
+    /// deadline calls.
+    ///
+    /// - Parameter named: The name of the test, which keys the session's storage.
     ///
     /// - Returns: The new session.
     ///
     /// - Throws: Nothing at present; the signature keeps existing call sites unchanged.
-    static func build(named: String, startsRefreshing: Bool = true) throws -> DefaultSession {
+    static func build(named: String) throws -> DefaultSession {
         // Build session with preconfigured storage
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
         let sessionModel = SessionsModel(storage: storage)
-        let session = DefaultSession(sessionsModel: sessionModel)
 
-        if startsRefreshing {
-            session.startRefreshing()
-        }
-
-        return session
+        return activeSession(over: sessionModel)
     }
 
     /// Builds a session over storage that holds the given sessions, as at a launch after they were stored.
     ///
-    /// At creation the session closes the newest stored session and starts the current one.
+    /// At creation the session closes the newest stored session; activation then starts the current one,
+    /// as in ``build(named:)``.
     static func build(named: String, storedSessions: [SessionItem]) throws -> DefaultSession {
         let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: named, storing: storedSessions)
         let sessionModel = SessionsModel(storage: storage)
-        return DefaultSession(sessionsModel: sessionModel)
+
+        return activeSession(over: sessionModel)
     }
 
-    /// Builds a session that observes lifecycle notifications on `notificationCenter` and reads the
-    /// application state from `applicationActivity`.
+    /// Builds a compatibility-mode session, as `SplunkRum.install` creates it with the default
+    /// `allowBackgroundSessionCreation` (`true`), on an active app.
     ///
-    /// It starts refreshing, as `SplunkRum.install` makes it do, so it observes the lifecycle notifications.
-    /// Its refresh timer is then suspended, so the session changes only through the notifications a test posts.
+    /// With `waitsForInstall`, the first session's notifications wait for
+    /// `releaseInitialSessionNotification()` and its refreshes for `startRefreshing()`, as before `install`
+    /// ends. Without it, both happen at once. Deadline calls run on the main queue, as in an app.
+    static func buildCompatibility(named: String, waitsForInstall: Bool = false) -> DefaultSession {
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
+        let session = DefaultSession(
+            sessionsModel: SessionsModel(storage: storage),
+            allowBackgroundSessionCreation: true,
+            applicationActivity: { .active }
+        )
+        session.activate(waitsForInstall: waitsForInstall)
+
+        return session
+    }
+
+    /// Builds a compatibility-mode session that observes lifecycle notifications on `notificationCenter` and
+    /// reads the application state from `applicationActivity`.
+    ///
+    /// The session is not activated yet: a test calls `activate()`, which creates the session and starts its
+    /// state check, as `SplunkRum` does during installation. It makes no deadline calls, so the session
+    /// changes only through the notifications a test posts.
     static func build(
         named: String,
         notificationCenter: NotificationCenter,
@@ -67,13 +84,41 @@ final class DefaultSessionTestBuilder {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
         let sessionModel = SessionsModel(storage: storage)
 
+        return DefaultSession(
+            sessionsModel: sessionModel,
+            allowBackgroundSessionCreation: true,
+            notificationCenter: notificationCenter,
+            applicationActivity: applicationActivity,
+            scheduleDeadline: { _, _ in nil }
+        )
+    }
+
+
+    /// Activates a session from ``build(named:notificationCenter:applicationActivity:)`` as `SplunkRum.install` does.
+    ///
+    /// `activate` creates the session and starts its state check, then refreshes start. The first session's
+    /// notifications and its held start are discarded, so a test sees only the changes that its own
+    /// notifications cause.
+    static func activateDiscardingCreation(_ session: DefaultSession) {
+        session.activate(waitsForInstall: true)
+        session.dropInitialSessionNotification()
+        session.synchronized {
+            session.pendingSessionStarts.removeAll()
+        }
+        session.startRefreshing()
+    }
+
+
+    // MARK: - Private
+
+    private static func activeSession(over sessionModel: SessionsModel) -> DefaultSession {
+        // The session sees an active app, so activation on the main thread creates it at once
         let session = DefaultSession(
             sessionsModel: sessionModel,
-            notificationCenter: notificationCenter,
-            applicationActivity: applicationActivity
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
         )
-        session.startRefreshing()
-        session.refreshJob?.suspend()
+        session.activate()
 
         return session
     }

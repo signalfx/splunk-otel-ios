@@ -49,6 +49,6 @@ final class API10SplunkRumTests: XCTestCase {
         XCTAssertTrue(SplunkRum.deprecatedIsInitialized())
 
         XCTAssertNotNil(SplunkRum.deprecatedGetSessionId())
-        XCTAssertEqual(sessionId.count, 32)
+        XCTAssertEqual(sessionId?.count, 32)
     }
 }

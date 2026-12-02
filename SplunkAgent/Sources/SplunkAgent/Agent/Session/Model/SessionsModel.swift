@@ -15,9 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-internal import CiscoLogger
 import Foundation
-internal import SplunkCommon
 
 /// Stores and manages available sessions.
 class SessionsModel {
@@ -37,7 +35,6 @@ class SessionsModel {
 
     var storage: KeyValueStorage
     let storageKey: String
-    private let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
 
 
     // MARK: - Public
@@ -52,6 +49,11 @@ class SessionsModel {
     /// unlock after a restart. Then ``sessions`` holds no earlier sessions, even if earlier sessions existed.
     let didReadStoredSessions: Bool
 
+    /// The error that made reading the stored sessions fail, or `nil`.
+    ///
+    /// The agent logs it once after activation, when its log processor exists; ``takeReadFailure()`` clears it.
+    private(set) var readFailure: Error?
+
 
     // MARK: - Initialization
 
@@ -65,9 +67,10 @@ class SessionsModel {
         self.storage = storage
 
         // Adds previously cached data
-        let storedSessions = Self.read(from: storage, forKey: named, logger: logger)
-        sessions = storedSessions ?? []
-        didReadStoredSessions = storedSessions != nil
+        let stored = Self.read(from: storage, forKey: named)
+        sessions = stored.sessions ?? []
+        didReadStoredSessions = stored.sessions != nil
+        readFailure = stored.failure
     }
 }
 
@@ -99,26 +102,29 @@ extension SessionsModel {
 
     /// Reads model data from cache.
     ///
-    /// A decode failure is logged and yields `nil`, as does a missing value. The whole array is stored
-    /// under one key, so the bad value stays there until the next save replaces it.
+    /// A decode failure yields `nil`, as does a missing value, and is returned with it, so the agent can log
+    /// it once after activation, when its log processor exists. The whole array is stored under one key, so
+    /// the bad value stays there until the next save replaces it.
     ///
     /// - Parameters:
     ///   - storage: The storage to read from.
     ///   - key: The key of the stored session list.
-    ///   - logger: The logger for a decode failure.
     ///
-    /// - Returns: The stored sessions, or `nil` when none could be read.
-    private static func read(from storage: KeyValueStorage, forKey key: String, logger: DefaultLogAgent) -> [SessionItem]? {
+    /// - Returns: The stored sessions, or `nil` when none could be read, and the decode error, if any.
+    private static func read(from storage: KeyValueStorage, forKey key: String) -> (sessions: [SessionItem]?, failure: Error?) {
         do {
-            return try storage.read(forKey: key)
+            return try (storage.read(forKey: key), nil)
         }
         catch {
-            logger.log(level: .error) {
-                "Could not decode stored sessions, so session history starts empty: \(error)"
-            }
-
-            return nil
+            return (nil, error)
         }
+    }
+
+    /// Returns ``readFailure`` and clears it, so the error is reported only once.
+    func takeReadFailure() -> Error? {
+        defer { readFailure = nil }
+
+        return readFailure
     }
 
     /// Deletes all records that were created before the specified date.

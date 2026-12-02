@@ -42,8 +42,10 @@ limitations under the License.
     XCTAssertNotNil(state);
 
     // State properties (READ)
-    NSString *currentSessionID = session.state.sessionID;
-    XCTAssertNotNil(currentSessionID);
+    // There is no session until the app first becomes active, so the ID is nil.
+    XCTAssertNil(session.state.sessionID);
+    XCTAssertEqual(session.state.start, 0);
+    XCTAssertEqual(session.state.lastActivity, 0);
 
     double currentSamplingRate = session.state.samplingRate;
     XCTAssertEqual(currentSamplingRate, 1.0);

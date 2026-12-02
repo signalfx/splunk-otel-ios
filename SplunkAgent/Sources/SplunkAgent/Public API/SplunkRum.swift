@@ -205,12 +205,8 @@ public class SplunkRum: ObservableObject {
         // from `SplunkRum.shared`. On the main thread it is announced before `install` returns.
         (agent.currentSession as? DefaultSession)?.releaseInitialSessionNotification()
 
-        // Only after that announcement can a lifecycle change or the refresh job rotate the session
+        // Only after that announcement can a lifecycle change or a deadline rotate the session
         (agent.currentSession as? DefaultSession)?.startRefreshing()
-
-        // A launch into the background starts the session's background timeout. The state is read only
-        // now, so a lifecycle notification that it leads to finds the installed agent.
-        (agent.currentSession as? DefaultSession)?.startTimeoutIfInstalledInBackground()
 
         return agent
     }
@@ -259,6 +255,16 @@ public class SplunkRum: ObservableObject {
         self.sessionSampler.configure(with: agentConfiguration)
     }
 
+    /// Creates the full agent from a validated configuration.
+    ///
+    /// The first session's notifications wait for `DefaultSession.releaseInitialSessionNotification()`, and its
+    /// refreshes for `DefaultSession.startRefreshing()`. `install` calls both after it sets ``SplunkRum/shared``;
+    /// an agent that is never installed keeps them waiting.
+    ///
+    /// - Parameters:
+    ///   - configuration: The agent configuration.
+    ///   - moduleConfigurations: Optional configurations of the modules.
+    /// - Throws: An error if the configuration is not valid or the event manager cannot be created.
     convenience init(with configuration: AgentConfiguration, moduleConfigurations: [Any]? = nil) throws {
 
         // Initialization metrics to be sent in the Initialize span
@@ -275,7 +281,8 @@ public class SplunkRum: ObservableObject {
         self.init(
             configurationHandler: configurationHandler,
             user: DefaultUser(),
-            session: DefaultSession(),
+            // Compatibility mode: the session is created at installation, as in earlier versions.
+            session: DefaultSession(allowBackgroundSessionCreation: true),
             appStateManager: AppStateManager(),
             sessionSampler: DefaultAgentSessionSampler()
         )
@@ -294,9 +301,11 @@ public class SplunkRum: ObservableObject {
         eventManager = try DefaultEventManager(with: configuration, agent: self)
         initializeEvents["event_manager_initialized"] = Date()
 
-        // The initial session holds its start event until the session produces telemetry,
-        // and its did-reset notification until `install` has set `SplunkRum.shared`
-        (currentSession as? DefaultSession)?.scheduleSessionStart()
+        // Session creation starts only after both the agent and event manager can publish it. The session's
+        // notifications and refreshes wait until `install` has set `SplunkRum.shared`.
+        // Creation holds each session's start until the session produces telemetry.
+        (currentSession as? DefaultSession)?.activate(waitsForInstall: true)
+        (currentSession as? DefaultSession)?.logStoredSessionsReadFailure()
 
         // Store module configurations for later use in module customization
         self.moduleConfigurations = moduleConfigurations

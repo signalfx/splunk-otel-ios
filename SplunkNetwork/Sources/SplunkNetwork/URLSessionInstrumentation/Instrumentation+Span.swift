@@ -212,8 +212,7 @@ func addDataToSpan(url: URL, method: String, length: Int, span: Span) {
 
     span.clearAndSetAttribute(key: SemanticConventions.Url.full, value: url.absoluteString)
 
-    if let sharedState = NetworkInstrumentationManager.shared.getModule()?.sharedState {
-        let sessionID: String = sharedState.sessionId
+    if let sessionID = NetworkInstrumentationManager.shared.getModule()?.sharedState?.currentSessionId {
         span.clearAndSetAttribute(key: NetworkSpanAttributeKeys.sessionId, value: sessionID)
     }
 }

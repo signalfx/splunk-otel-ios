@@ -37,7 +37,7 @@ final class DefaultSharedStateTests: XCTestCase {
         XCTAssertEqual(sessionId, currentSessionId)
 
         // Check if SessionItem holds correct information
-        let currentSessionItem = agent.currentSession.currentSessionItem
+        let currentSessionItem = try XCTUnwrap(agent.currentSession.currentSessionItem)
         XCTAssertEqual(sessionId, currentSessionItem.id)
         XCTAssertNotNil(currentSessionItem.start)
 

@@ -19,12 +19,23 @@ import Foundation
 
 extension AgentConfigurationProtocol {
 
+    /// Applies the session limits from a remote configuration.
+    ///
+    /// A limit of zero or less is ignored and the current value stays, because it would end or
+    /// rotate the session at once.
     mutating func mergeRemote(_ remote: RemoteConfiguration?) {
         guard let remote else {
             return
         }
 
-        sessionTimeout = remote.configuration.mrum.sessionTimeout
-        maxSessionLength = remote.configuration.mrum.maxSessionLength
+        let mrum = remote.configuration.mrum
+
+        if mrum.sessionTimeout > 0 {
+            sessionTimeout = mrum.sessionTimeout
+        }
+
+        if mrum.maxSessionLength > 0 {
+            maxSessionLength = mrum.maxSessionLength
+        }
     }
 }

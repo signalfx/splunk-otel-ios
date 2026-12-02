@@ -30,7 +30,7 @@ limitations under the License.
     /// uses its own notification center and application state. Lifecycle notifications are posted on
     /// the main thread, as UIKit posts them.
     @Suite(.serialized)
-    struct DefaultSessionLifecycleTests {
+    struct DefaultSessionLaunchCheckTests {
 
         // MARK: - Before the state check starts
 
@@ -61,7 +61,7 @@ limitations under the License.
 
             // The installation starts the check once it has set up the agent
             await QueueTurns.onOwnQueue {
-                session.startTimeoutIfInstalledInBackground()
+                DefaultSessionTestBuilder.activateDiscardingCreation(session)
             }
             await QueueTurns.mainQueueTurn()
 
@@ -82,7 +82,7 @@ limitations under the License.
             let center = NotificationCenter()
             let state = ApplicationActivityStub(.unknown)
             let session = Self.buildSession(named: "lateLaunchNotification", center: center, state: state)
-            session.startTimeoutIfInstalledInBackground()
+            DefaultSessionTestBuilder.activateDiscardingCreation(session)
 
             // The main-queue read before the application object exists is still unknown
             await QueueTurns.mainQueueTurn()
@@ -103,7 +103,7 @@ limitations under the License.
             let state = ApplicationActivityStub(.background, unknownOffMainThread: true)
             let session = await QueueTurns.onOwnQueue {
                 let session = Self.buildSession(named: "lateMainQueueRead", center: center, state: state)
-                session.startTimeoutIfInstalledInBackground()
+                DefaultSessionTestBuilder.activateDiscardingCreation(session)
 
                 return session
             }
@@ -131,7 +131,7 @@ limitations under the License.
 
                 // The background timeout has passed when the app is opened
                 session.testSessionTimeout = 0
-                session.startTimeoutIfInstalledInBackground()
+                DefaultSessionTestBuilder.activateDiscardingCreation(session)
 
                 return session
             }
@@ -167,7 +167,7 @@ limitations under the License.
             let state = ApplicationActivityStub(.background, unknownOffMainThread: true)
             let session = QueueTurns.onOwnQueueBlockingCaller {
                 let session = Self.buildSession(named: "foregroundBeforeReadFresh", center: center, state: state)
-                session.startTimeoutIfInstalledInBackground()
+                DefaultSessionTestBuilder.activateDiscardingCreation(session)
 
                 return session
             }
@@ -202,7 +202,8 @@ limitations under the License.
             )
             weak var releasedSession = session
 
-            #expect(center.addedObservers.count == 4)
+            // The four lifecycle observers and the session limits observer
+            #expect(center.addedObservers.count == 5)
             #expect(center.removedObservers.isEmpty)
 
             session = nil
