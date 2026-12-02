@@ -53,7 +53,8 @@ protocol AgentEventManager {
     ///  - Parameters:
     ///    - data: Module event data.
     ///    - metadata: Module event metadata.
-    ///    - completion: Completion block, returns `true` if the data was processed and sent correctly.
+    ///    - completion: Completion block. `true` tells the module that it no longer needs to keep the data:
+    ///      the data was processed and sent, or it can never be sent. `false` asks the module to keep the data.
     func publish(data: any ModuleEventData, metadata: any ModuleEventMetadata, completion: @escaping (Bool) -> Void)
 
 

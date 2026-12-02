@@ -1,0 +1,339 @@
+//
+/*
+Copyright 2026 Splunk Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+import CiscoSessionReplay
+import Foundation
+import SplunkSessionReplayProxy
+import XCTest
+
+@testable import SplunkAgent
+@testable import SplunkOpenTelemetry
+
+/// Session Replay chunks, the sessions that cover them, and whether the module may delete them.
+///
+/// The tests use a real `DefaultSession` over stored sessions, so the agent's own lookup decides which session
+/// covers a chunk's start.
+final class EventsReplayChunkTests: XCTestCase {
+
+    // MARK: - Types
+
+    /// An agent wired to a Session Replay stand-in through its real publish path.
+    private struct Fixture {
+        /// Holds the agent for the test, as the event manager keeps only an unowned reference to it.
+        let agent: SplunkRum
+        let session: DefaultSession
+        let module: ReplayChunkTestModule
+        let eventManager: DefaultEventManager
+    }
+
+
+    // MARK: - Constants
+
+    private static let storageName = "eventsReplayChunkTests"
+    private static let earlierSessionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+
+    // MARK: - No covering session
+
+    func testReplayChunkInGapBetweenSessionsIsDeleted() throws {
+        let maxSessionLength = ConfigurationDefaults.maxSessionLength
+        let earlierStart = Date().addingTimeInterval(-3 * maxSessionLength)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: earlierStart)])
+
+        // The chunk starts after the earlier session's length limit, and before the current session
+        let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(2 * maxSessionLength))
+        XCTAssertNil(fixture.session.sessionId(for: metadata.timestamp), "Precondition: no session covers the chunk.")
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+
+        XCTAssertEqual(fixture.module.deletedMetadata, [metadata])
+        XCTAssertNil(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+    }
+
+    /// A chunk that starts before every stored session, as one whose session was purged from storage.
+    func testReplayChunkOlderThanStoredSessionsIsDeleted() throws {
+        let earlierStart = Date().addingTimeInterval(-60)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: earlierStart)])
+
+        let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(-60))
+        XCTAssertNil(fixture.session.sessionId(for: metadata.timestamp), "Precondition: no session covers the chunk.")
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+
+        XCTAssertEqual(fixture.module.deletedMetadata, [metadata])
+        XCTAssertNil(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+    }
+
+    /// A session that starts in the next millisecond does not cover the chunk, however close its start is.
+    func testReplayChunkStartingMillisecondBeforeSessionIsDeleted() throws {
+        let startMs = Int((Date().timeIntervalSince1970 - 60) * 1_000)
+        let sessionStart = Date(timeIntervalSince1970: Double(startMs + 1) / 1_000)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: sessionStart)])
+        let metadata = CiscoSessionReplay.Metadata(startUnixMs: startMs, endUnixMs: startMs + 1)
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+
+        XCTAssertEqual(fixture.module.deletedMetadata, [metadata])
+        XCTAssertNil(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+    }
+
+    /// A chunk start at either end of the integer range matches no session, and the lookup does not trap.
+    func testReplayChunkWithOutOfRangeStartIsDeleted() throws {
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: Date().addingTimeInterval(-60))])
+        let chunks = [
+            CiscoSessionReplay.Metadata(startUnixMs: .max, endUnixMs: .max),
+            CiscoSessionReplay.Metadata(startUnixMs: .min, endUnixMs: .min)
+        ]
+
+        for metadata in chunks {
+            fixture.module.publish(metadata: metadata, data: Data([0x01]))
+        }
+
+        XCTAssertEqual(fixture.module.deletedMetadata, chunks)
+        XCTAssertNil(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+    }
+
+    func testReplayChunkWithoutSessionDropsItsUserActivity() throws {
+        let earlierStart = Date().addingTimeInterval(-60)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: earlierStart)])
+
+        let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(-60), length: 10)
+        let laterActivityMs = metadata.endUnixMs + 100
+
+        let collector = fixture.eventManager.userActivityCollector
+        collector.setRecording(true)
+        collector.record(at: Date(timeIntervalSince1970: Double(metadata.startUnixMs + 5) / 1_000))
+        collector.record(at: Date(timeIntervalSince1970: Double(metadata.endUnixMs) / 1_000))
+        collector.record(at: Date(timeIntervalSince1970: Double(laterActivityMs) / 1_000))
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+
+        XCTAssertEqual(fixture.module.deletedMetadata, [metadata])
+
+        // Activity on the chunk's end stays for the next chunk, which starts in the same millisecond
+        XCTAssertEqual(collector.flush(startMs: metadata.startUnixMs, endMs: metadata.endUnixMs).timestamps, [metadata.endUnixMs])
+
+        // Activity outside the chunk's range stays for the chunk that covers it
+        XCTAssertEqual(collector.flush(startMs: metadata.endUnixMs + 1, endMs: laterActivityMs + 1).timestamps.count, 1)
+    }
+
+    /// The module ends a chunk and starts the next one at the same instant, so the two chunks share that millisecond.
+    ///
+    /// Skipping the first chunk leaves the activity in the shared millisecond for the next chunk, which sends it.
+    func testSkippedChunkLeavesSharedBoundaryActivityForNextChunk() throws {
+        // Only the next chunk has a session: it starts in the shared millisecond
+        let boundaryMs = Int((Date().timeIntervalSince1970 - 60) * 1_000)
+        let sessionStart = Date(timeIntervalSince1970: (Double(boundaryMs) + 0.5) / 1_000)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: sessionStart)])
+        let skippedChunk = CiscoSessionReplay.Metadata(startUnixMs: boundaryMs - 10_000, endUnixMs: boundaryMs)
+        let nextChunk = CiscoSessionReplay.Metadata(startUnixMs: boundaryMs, endUnixMs: boundaryMs + 10_000)
+
+        let collector = fixture.eventManager.userActivityCollector
+        collector.setRecording(true)
+        collector.record(at: Date(timeIntervalSince1970: Double(boundaryMs - 5_000) / 1_000))
+        collector.record(at: Date(timeIntervalSince1970: Double(boundaryMs) / 1_000))
+
+        let nextChunkDeleted = expectation(description: "The agent asks the module to delete the next chunk after sending it.")
+        fixture.module.onDelete = { metadata in
+            if metadata == nextChunk {
+                nextChunkDeleted.fulfill()
+            }
+        }
+
+        fixture.module.publish(metadata: skippedChunk, data: Data([0x01]))
+        fixture.module.publish(metadata: nextChunk, data: Data([0x02]))
+        wait(for: [nextChunkDeleted], timeout: 5)
+
+        XCTAssertEqual(fixture.module.deletedMetadata, [skippedChunk, nextChunk])
+
+        let dataEvent = try XCTUnwrap(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+        let sentActivity = try SessionReplayUserActivityValidator.userActivity(of: dataEvent)
+        XCTAssertEqual(sentActivity, [boundaryMs])
+
+        // The activity inside the skipped chunk was dropped with it
+        XCTAssertEqual(collector.flush(startMs: skippedChunk.startUnixMs, endMs: nextChunk.endUnixMs).timestamps, [])
+    }
+
+    /// Nothing was stored, as when the stored sessions cannot be read before the first unlock after a restart.
+    ///
+    /// An earlier session may still cover the chunk, so the module keeps it for a later run.
+    func testReplayChunkWithoutSessionIsKeptWhenStoredSessionsWereNotRead() throws {
+        let fixture = try makeFixture(storedSessions: nil)
+        XCTAssertFalse(fixture.session.didReadStoredSessions, "Precondition: nothing was read from storage.")
+
+        let metadata = Self.makeMetadata(startingAt: Date().addingTimeInterval(-60))
+        XCTAssertNil(fixture.session.sessionId(for: metadata.timestamp), "Precondition: no session covers the chunk.")
+
+        XCTAssertEqual(publishAnswer(of: fixture.eventManager, for: metadata), false)
+        XCTAssertNil(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+    }
+
+
+    /// Pins today's behavior across two launches; the guard cannot bring back sessions that a launch overwrote.
+    ///
+    /// Launch A cannot read the stored sessions (as before the first unlock after a restart), so it keeps the chunk.
+    /// But launch A still stores its own sessions over the earlier ones. Launch B reads that list, finds no session
+    /// for the chunk and deletes it. Not writing over unread sessions is a separate fix; when it lands, launch B
+    /// sends the chunk and this test changes.
+    func testReplayChunkOfSessionsOverwrittenByUnreadLaunchIsDeletedAtNextLaunch() throws {
+        let earlierStart = Date().addingTimeInterval(-60)
+        let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(
+            named: Self.storageName,
+            storing: [Self.earlierSession(startingAt: earlierStart)]
+        )
+        let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(30))
+
+        // Launch A: the stored sessions cannot be read, but its writes reach them
+        let launchA = try makeFixture(storage: UnreadableKeyValueStorage(wrapping: storage))
+        XCTAssertFalse(launchA.session.didReadStoredSessions, "Precondition: launch A read nothing.")
+        XCTAssertEqual(publishAnswer(of: launchA.eventManager, for: metadata), false)
+
+        // Launch B: reads the list that launch A stored, which no longer has the earlier session
+        let launchB = try makeFixture(storage: storage)
+        XCTAssertTrue(launchB.session.didReadStoredSessions, "Precondition: launch B read a stored list.")
+        XCTAssertNil(launchB.session.sessionId(for: metadata.timestamp), "Precondition: the earlier session is gone.")
+
+        launchB.module.publish(metadata: metadata, data: Data([0x01]))
+
+        XCTAssertEqual(launchB.module.deletedMetadata, [metadata])
+    }
+
+
+    // MARK: - Covering session
+
+    /// The chunk's start is cut to whole milliseconds, so it can fall just before a session that started in the same millisecond.
+    func testReplayChunkStartingInSessionStartMillisecondIsSentUnderThatSession() throws {
+        // A session that starts 0.6 ms into a millisecond, and a chunk whose start is cut to that millisecond
+        let startMs = Int((Date().timeIntervalSince1970 - 60) * 1_000)
+        let sessionStart = Date(timeIntervalSince1970: (Double(startMs) + 0.6) / 1_000)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: sessionStart)])
+        let metadata = CiscoSessionReplay.Metadata(startUnixMs: startMs, endUnixMs: startMs + 1)
+        XCTAssertLessThan(metadata.timestamp, sessionStart, "Precondition: the cut chunk start is before the session start.")
+
+        let deleted = expectation(description: "The agent asks the module to delete the chunk after sending it.")
+        fixture.module.onDelete = { _ in deleted.fulfill() }
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+        wait(for: [deleted], timeout: 5)
+
+        let dataEvent = try XCTUnwrap(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent as? SessionReplayDataEvent)
+        XCTAssertEqual(dataEvent.sessionId, Self.earlierSessionId)
+    }
+
+    func testReplayChunkUnderCoveringSessionIsSentThenDeleted() throws {
+        let earlierStart = Date().addingTimeInterval(-60)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: earlierStart)])
+
+        let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(30))
+        XCTAssertEqual(
+            fixture.session.sessionId(for: metadata.timestamp),
+            Self.earlierSessionId,
+            "Precondition: the earlier session covers the chunk."
+        )
+
+        let deleted = expectation(description: "The agent asks the module to delete the chunk.")
+        fixture.module.onDelete = { _ in deleted.fulfill() }
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+        wait(for: [deleted], timeout: 5)
+
+        let dataEvent = try XCTUnwrap(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent as? SessionReplayDataEvent)
+        XCTAssertEqual(dataEvent.sessionId, Self.earlierSessionId)
+        XCTAssertEqual(fixture.module.deletedMetadata, [metadata])
+    }
+
+    /// The module keeps a covered chunk that could not be handed to its processor, and offers it again later.
+    func testReplayChunkWithCoveringSessionIsKeptWhenNotHandedOver() throws {
+        let earlierStart = Date().addingTimeInterval(-60)
+        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: earlierStart)])
+        fixture.eventManager.sessionReplayIndexer = MockEventIndexer(isReady: false)
+
+        let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(30))
+        XCTAssertNotNil(fixture.session.sessionId(for: metadata.timestamp), "Precondition: a session covers the chunk.")
+
+        XCTAssertEqual(publishAnswer(of: fixture.eventManager, for: metadata), false)
+        XCTAssertNil(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent)
+    }
+
+
+    // MARK: - Helpers
+
+    /// Builds an agent whose session reads the given stored sessions, or finds nothing stored when `nil`.
+    ///
+    /// At creation the session closes the newest stored session and starts the current one, as at an app launch.
+    private func makeFixture(storedSessions: [SessionItem]?) throws -> Fixture {
+        guard let storedSessions else {
+            return try makeFixture(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: Self.storageName))
+        }
+
+        return try makeFixture(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: Self.storageName, storing: storedSessions))
+    }
+
+    /// Builds an agent, as at an app launch, whose session reads and writes its sessions in the given storage.
+    private func makeFixture(storage: KeyValueStorage) throws -> Fixture {
+        // Building the event manager registers its tracer provider globally
+        restoreOpenTelemetryGlobalsAtTeardown()
+
+        let session = DefaultSession(sessionsModel: SessionsModel(storage: storage))
+        let configuration = try ConfigurationTestBuilder.buildDefault()
+        let agent = try AgentTestBuilder.build(with: configuration, session: session)
+        stopAtTeardown(agent)
+
+        let modulesManager = DefaultModulesManager(
+            rawConfiguration: nil,
+            moduleConfigurations: nil,
+            for: ReplayChunkTestModulesPool.self
+        )
+        agent.modulesManager = modulesManager
+
+        let eventManager = try DefaultEventManager(with: configuration, agent: agent)
+        agent.eventManager = eventManager
+        agent.registerModulePublish()
+
+        // In-memory stand-ins for the persistent index and the recording-event memory
+        eventManager.sessionReplayIndexer = MockEventIndexer(isReady: true)
+        eventManager.sessionReplayMemorizer = MockEventMemorizer()
+
+        let module = try XCTUnwrap(modulesManager.module(ofType: ReplayChunkTestModule.self))
+
+        return Fixture(agent: agent, session: session, module: module, eventManager: eventManager)
+    }
+
+    /// Publishes a chunk straight to the event manager and returns its answer to the module.
+    private func publishAnswer(of eventManager: DefaultEventManager, for metadata: CiscoSessionReplay.Metadata) -> Bool? {
+        let answered = expectation(description: "The agent answers the publish.")
+        var answer: Bool?
+
+        eventManager.publish(data: Data([0x01]), metadata: metadata) { result in
+            answer = result
+            answered.fulfill()
+        }
+        wait(for: [answered], timeout: 5)
+
+        return answer
+    }
+
+    private static func earlierSession(startingAt start: Date) -> SessionItem {
+        SessionItem(id: earlierSessionId, start: start, closed: true)
+    }
+
+    private static func makeMetadata(startingAt start: Date, length: Int = 1) -> CiscoSessionReplay.Metadata {
+        let startUnixMs = Int(start.timeIntervalSince1970 * 1_000)
+
+        return CiscoSessionReplay.Metadata(startUnixMs: startUnixMs, endUnixMs: startUnixMs + length)
+    }
+}

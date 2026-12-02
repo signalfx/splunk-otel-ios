@@ -55,6 +55,22 @@ final class SessionsModelTests: XCTestCase {
         // After initialization, model should be empty
         let sessions = sessionModel.sessions
         XCTAssertTrue(sessions.isEmpty)
+
+        // Nothing was stored, so nothing was read
+        XCTAssertFalse(sessionModel.didReadStoredSessions)
+    }
+
+    func testReadingStoredSessions() throws {
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "readStoredSessionsTest")
+        // A whole second, so the date survives the round trip through storage unchanged
+        let start = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let storedSessions = [SessionItem(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", start: start, closed: true)]
+        try storage.update(storedSessions, forKey: storageKey)
+
+        let sessionModel = SessionsModel(storage: storage)
+
+        XCTAssertEqual(sessionModel.sessions, storedSessions)
+        XCTAssertTrue(sessionModel.didReadStoredSessions)
     }
 
     func testUndecodableStorageYieldsEmptyHistory() throws {
@@ -70,6 +86,7 @@ final class SessionsModelTests: XCTestCase {
         let sessionModel = SessionsModel(storage: storage)
 
         XCTAssertTrue(sessionModel.sessions.isEmpty)
+        XCTAssertFalse(sessionModel.didReadStoredSessions)
     }
 
 
