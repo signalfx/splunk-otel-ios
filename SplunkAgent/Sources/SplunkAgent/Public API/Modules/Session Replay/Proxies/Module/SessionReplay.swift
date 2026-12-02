@@ -282,8 +282,9 @@ extension SessionReplay {
     /// The recording module pauses itself when the app enters the background and resumes when the
     /// app returns to the foreground, and the stop at a session end does not cancel that. After a
     /// session ends in the background, the module can therefore record before the next session
-    /// exists. The agent does not send that data chunk, because no session covers its start, and the
-    /// module keeps it for a later run. Cutting it here starts the next chunk in the new session.
+    /// exists. No session covers the start of that data chunk, so the agent does not send it and asks the
+    /// module to delete it (see `DefaultEventManager`). Cutting it here starts the next chunk in the new
+    /// session.
     /// `startNewDataChunk()` does nothing when the module is not recording.
     ///
     /// Callers hold `recordingLock`.
