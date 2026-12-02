@@ -7,6 +7,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+* Calling `integrateWithBrowserRum(_:)` again on an instrumented web view now gives the open page the current session. The SDK does not change the web view's user scripts. DEMRUM-6858
+* The SDK now registers the bridge's script message handler (`SplunkRumNativeUpdate`) once per content controller. If the app removes that handler after calling `integrateWithBrowserRum(_:)`, a later call no longer adds it back, and the page cannot ask the app for the session. DEMRUM-6858
+* When the agent's session changes, it pushes the new session ID into the bridge in the main frame of every instrumented web view, so the bridge reports the new ID at once. Before, the bridge kept the previous ID until it next asked the app. DEMRUM-6858
+
+### Fixed
+
+* HTTP spans no longer emit a negative response body size when the response length is unknown.
+* A page in an instrumented web view now asks the app for the current session as soon as it loads, and again when it returns from the back-forward cache. Before, a page that loaded after a session change used the session of the first `integrateWithBrowserRum(_:)` call for up to 5 seconds. DEMRUM-6858
+* Calling `integrateWithBrowserRum(_:)` again on the same web view no longer removes and re-adds the bridge's message handler, so a session request from the page can no longer fail during the call. DEMRUM-6858
+* Disabled Session Replay wireframe playback when the agent detects React Native or Flutter. DEMRUM-5171
+
+## [2.6.0] - 2026-11-19
+
+### Added
+
+* Added Swift and Objective-C runtime controls under `sessionReplay.preferences.interactionCapture` for enabling or disabling keyboard, touch, gesture, focus, and rage tap interactions in Session Replay.
+
+### Changed
+
+* Reduced disk reads and memory use when detecting the payload format of recovered uploads by reading only the first byte instead of loading and parsing the entire file.
+* Renamed the span that reports the agent installation from `SplunkRum.initialize` to `SplunkRum.install`, to match the `SplunkRum.install(with:moduleConfigurations:)` method and the Android agent 2.4.0 and later. The span keeps its parent, attributes and events. Apps on earlier agent versions still send `SplunkRum.initialize`, so dashboards, detectors and queries that filter on the span name must match both names. A `spanInterceptor` that matches this span by name must use the new name. DEMRUM-7220
+
+### Fixed
+
+* Fixed the default Session Replay sampling rate after agent installation. When no sampling rate is configured, the effective rate is now 0.2 (20%) as intended.
+* A session that produces no telemetry no longer shows up as an empty session with zero duration. The `session.start` event is now sent with the session's first exported telemetry instead of when the session is created. Spans dropped by a `spanInterceptor` do not count as exported telemetry.
+* Fixed a data race when several threads read the anonymous user ID for the first time at the same moment. The race could crash the app soon after the agent was installed. On the first launch of an app, it could also give some early signals a `user.anonymous_id` that differs from the stored one.
+* WebView instrumentation now skips bridge injection instead of crashing if the JavaScript bridge resource is missing or unreadable.
+
+## [2.5.0] - 2026-11-05
+
 ### Added
 
 * Session Replay now captures text content in wireframes for SwiftUI applications.
@@ -14,6 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 * Updated Cisco Session Replay binaries to 2.0.0.300.
+* The XCFramework release pipeline now includes all 14 Cisco Session Replay modules and an SDK size report for the five added modules. All frameworks are dynamic by default; Cisco Session Replay frameworks can be built as static archives with `CISCO_MACH_O_TYPE=staticlib`.
 
 ## [2.4.3] - 2026-10-14
 
@@ -32,6 +66,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 * Fixed AppStart classification for delayed and background-launched hybrid applications. AppStart now uses the captured `didBecomeActive` timestamp, requires a one-shot lifecycle snapshot with explicit launch and activation provenance for ambiguous late handoffs, excludes background residence from warm-start duration, and suppresses any resolved cold, warm, or hot span longer than ten seconds. The legacy timestamp-only hybrid handoff is deprecated. DEMRUM-6128
+
 
 ## [2.4.2] - 2026-09-09
 

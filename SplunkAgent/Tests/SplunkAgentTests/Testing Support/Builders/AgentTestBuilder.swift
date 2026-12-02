@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import CiscoLogger
+
 @testable import SplunkAgent
 
 final class AgentTestBuilder {
@@ -37,7 +39,8 @@ final class AgentTestBuilder {
     ) throws -> SplunkRum {
         // Custom key-value storage instance with different keys for testing
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "com.splunk.rum.test.")
-        let apiClient = try APIClientTestBuilder.buildError()
+        // A client that sends no request, so the agent never fetches the remote configuration
+        let apiClient = NoRequestAPIClient()
 
         let handler = ConfigurationHandler(
             for: configuration,
@@ -59,6 +62,10 @@ final class AgentTestBuilder {
 
         // Links the current session with the agent
         (agent.currentSession as? DefaultSession)?.owner = agent
+
+        // Each agent adds a log processor to the shared log pool, and every processor prints every
+        // line, so test agents that outlive their tests would multiply the log output of later tests
+        _ = agent.logProcessor.verbosity(.silent)
 
         return agent
     }

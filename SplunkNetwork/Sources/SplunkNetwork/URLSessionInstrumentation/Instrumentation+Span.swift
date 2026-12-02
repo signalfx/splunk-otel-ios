@@ -46,23 +46,25 @@ func startHttpSpan(request: URLRequest?) -> Span? {
     let manager = NetworkInstrumentationManager.shared
 
     // Filter using excludedEndpoints, backend URLs
-    if let excludedEndpoints = manager.getModule()?.excludedEndpoints {
-        if shouldExcludeURL(url, excludedEndpoints: excludedEndpoints) {
-            manager.logger.log(level: .debug) {
-                "Should Not Instrument Backend URL \(url.absoluteString)"
-            }
-            return nil
+    if let excludedEndpoints = manager.getModule()?.excludedEndpoints,
+        shouldExcludeURL(url, excludedEndpoints: excludedEndpoints)
+    {
+        manager.logger.log(level: .debug) {
+            "Should Not Instrument Backend URL \(url.absoluteString)"
         }
+
+        return nil
     }
 
     // Filter using ignoreURLs API
-    if let ignoreURLs = manager.getModule()?.getIgnoreURLs() {
-        if ignoreURLs.matches(url: url) {
-            manager.logger.log(level: .debug) {
-                "URL excluded via IgnoreURLs API \(url.absoluteString)"
-            }
-            return nil
+    if let ignoreURLs = manager.getModule()?.getIgnoreURLs(),
+        ignoreURLs.matches(url: url)
+    {
+        manager.logger.log(level: .debug) {
+            "URL excluded via IgnoreURLs API \(url.absoluteString)"
         }
+
+        return nil
     }
 
     let tracer = OpenTelemetry.instance
@@ -115,8 +117,7 @@ func endHttpSpan(
             }
         }
 
-        let length = httpResponse.expectedContentLength
-        span.clearAndSetAttribute(key: SemanticConventions.Http.responseBodySize, value: Int(length))
+        setResponseBodySize(httpResponse.expectedContentLength, on: span)
 
         // Try to capture IP address from the response/connection
         // Update network.peer.address with actual IP if we can get it
@@ -161,6 +162,16 @@ func endHttpSpan(
     else {
         span.end()
     }
+}
+
+private func setResponseBodySize(_ expectedLength: Int64, on span: Span) {
+    // URLResponse uses a negative value when the expected response length is unknown.
+    // Do not emit that sentinel as a body size; the attribute represents bytes.
+    guard expectedLength >= 0 else {
+        return
+    }
+
+    span.clearAndSetAttribute(key: SemanticConventions.Http.responseBodySize, value: Int(expectedLength))
 }
 
 /// Adds HTTP request data as attributes to a span.

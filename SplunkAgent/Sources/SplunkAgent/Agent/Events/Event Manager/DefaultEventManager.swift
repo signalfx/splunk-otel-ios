@@ -45,6 +45,16 @@ class DefaultEventManager: AgentEventManager {
     /// Interval for sending pulse events (5 minutes).
     let pulseEventInterval: TimeInterval = 300
 
+    /// Time limit for writing an event's span to disk when it is sent with `persistImmediately`.
+    static let immediatePersistenceTimeout: TimeInterval = 2
+
+    private static let hybridFrameworkVersionKeys = [
+        "app.framework.rn.version",
+        "app.framework.flutter.version",
+        "splunk.app.framework.rn.version",
+        "splunk.app.framework.flutter.version"
+    ]
+
     // MARK: - Private properties (concrete types for endpoint updates)
 
     /// Event processor (internal for endpoint updates).
@@ -199,6 +209,8 @@ class DefaultEventManager: AgentEventManager {
             let scriptInstanceId = String(sessionId.prefix(upTo: sessionId.index(sessionId.startIndex, offsetBy: 16)))
 
             let flush = userActivityCollector.flush(startMs: metadata.startUnixMs, endMs: metadata.endUnixMs)
+            let globalAttributes = agent.globalAttributes.getAll()
+            let hideWireframe = Self.hybridFrameworkVersionKeys.contains { globalAttributes[$0] != nil }
 
             let event = SessionReplayDataEvent(
                 metadata: metadata,
@@ -206,8 +218,12 @@ class DefaultEventManager: AgentEventManager {
                 index: eventIndex,
                 sessionId: sessionId,
                 scriptInstanceId: scriptInstanceId,
-                userActivity: flush.timestamps
+                userActivity: flush.timestamps,
+                hideWireframe: hideWireframe
             )
+
+            // Indexed replay data handed to its processor is telemetry of this session
+            agent.currentSession.trackAcceptedTelemetry(forSessionId: sessionId)
 
             sessionReplayProcessor.sendEvent(event: event, immediateProcessing: false) { [weak self] processed in
                 if processed {
@@ -257,7 +273,7 @@ class DefaultEventManager: AgentEventManager {
                     sessionId: sessionId
                 )
 
-                agent.eventManager?.sendEvent(event)
+                agent.eventManager?.sendEvent(event, persistImmediately: false)
             }
         }
         catch {
@@ -270,11 +286,19 @@ class DefaultEventManager: AgentEventManager {
 
     // MARK: - Internal events
 
-    func sendEvent(_ event: AgentEvent) {
+    func sendEvent(_ event: AgentEvent, persistImmediately: Bool) {
         logEventProcessor.sendEvent(
             event: event,
             immediateProcessing: false
-        ) { _ in }
+        ) { [weak self] _ in
+            // The event's span is in the batch now. This callback runs on the main queue,
+            // so the write does not run once the app is terminating.
+            guard persistImmediately, let self else {
+                return
+            }
+
+            concreteTraceProcessor.persistBufferedSpans(timeout: Self.immediatePersistenceTimeout) { _ in }
+        }
     }
 }
 
