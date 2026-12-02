@@ -343,6 +343,45 @@ extension DefaultSessionTests {
         return Fixture(session: session, model: model, clock: clock, activity: currentActivity)
     }
 
+    /// Records reset notifications with the session that is current while each one is delivered.
+    ///
+    /// An event reads `"<kind>:<object> previous:<userInfo ID> current:<current ID>"`, with `nil` for a
+    /// missing object or current session. The `previous:` part appears only if the notification
+    /// carries a previous session ID.
+    final class ResetRecorder {
+        private(set) var events: [String] = []
+        private var observers: [NSObjectProtocol] = []
+        private let center: NotificationCenter
+
+        init(session: DefaultSession, center: NotificationCenter) {
+            self.center = center
+
+            let names = [
+                ("will", DefaultSession.sessionWillResetNotification),
+                ("did", DefaultSession.sessionDidResetNotification)
+            ]
+
+            observers = names.map { kind, name in
+                center.addObserver(forName: name, object: nil, queue: nil) { [weak self, weak session] notification in
+                    let closingOrNew = notification.object as? String ?? "nil"
+                    let previousId = notification.userInfo?[DefaultSession.previousSessionIdUserInfoKey] as? String
+                    let previous = previousId.map { " previous:\($0)" } ?? ""
+                    let current = session?.currentSessionId ?? "nil"
+                    self?.events.append("\(kind):\(closingOrNew)\(previous) current:\(current)")
+                }
+            }
+        }
+
+        func stop() {
+            observers.forEach(center.removeObserver)
+            observers = []
+        }
+    }
+
+    func observeResets(of session: DefaultSession, in center: NotificationCenter) -> ResetRecorder {
+        ResetRecorder(session: session, center: center)
+    }
+
     func assertValidCurrentSession(_ session: DefaultSession) throws {
         let item = try XCTUnwrap(session.currentSessionItem)
         XCTAssertEqual(item.id, session.currentSessionId)

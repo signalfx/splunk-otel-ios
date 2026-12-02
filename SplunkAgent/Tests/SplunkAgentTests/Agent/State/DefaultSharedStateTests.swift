@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+@_spi(SplunkInternal) import SplunkCommon
 import XCTest
 
 @testable import SplunkAgent
@@ -43,6 +44,22 @@ final class DefaultSharedStateTests: XCTestCase {
 
         let agentVersion = sharedState.agentVersion
         XCTAssertEqual(agentVersion, SplunkRum.version)
+    }
+
+    func testNoSessionPreservesLegacySharedState() throws {
+        let session = DefaultSession(
+            notificationCenter: NotificationCenter(),
+            applicationActivity: { .inactive },
+            scheduleDeadline: { _, _ in nil }
+        )
+        let agent = try AgentTestBuilder.build(
+            with: ConfigurationTestBuilder.buildDefault(),
+            session: session
+        )
+        let sharedState = DefaultSharedState(for: agent)
+
+        XCTAssertNil(sharedState.currentSessionId)
+        XCTAssertEqual(sharedState.sessionId, "")
     }
 
     func testAppStateRetrieval() async throws {
