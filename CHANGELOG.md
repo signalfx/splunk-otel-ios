@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+* Added `Session.previousSessionIdUserInfoKey`, the `userInfo` key under which `Session.sessionDidResetNotification` carries the previous session ID. DEMRUM-7202
+
 ### Changed
 
 * Calling `integrateWithBrowserRum(_:)` again on an instrumented web view now gives the open page the current session. The SDK does not change the web view's user scripts. DEMRUM-6858
@@ -17,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * A span is dropped if the `spanInterceptor` changes or removes its `session.id`, or adds, changes or removes its `session.previous_id`; with debug logging on, the agent logs how many spans each export batch dropped for this. Such a span releases no held `session.start`. A global attribute named `session.id` or `session.previous_id` is ignored on every span, so it cannot give a span a session when the agent has none (breaking change). DEMRUM-7201
 * A custom event or error takes the session that is current when it is published, not the session found for its timestamp. After the device clock is set back, it is no longer attributed to an ended session. Session Replay data and crash reports still use the session found for their timestamp. DEMRUM-7201
 * `session.id` and `session.previous_id` are set only by the agent on custom events, errors, workflow spans and screen spans. A value passed in the attributes of `trackCustomEvent`, `trackError`, `trackException` or `track(screen:attributes:)`, returned in the attributes of a `NavigationEventProcessor` event, or set on the span that `trackWorkflow` returns, is ignored. The span that `trackWorkflow` returns is no longer an OpenTelemetry SDK span type: casting it with `as?` to one such as `ReadableSpan` returns `nil`, and `as!` crashes (breaking change). DEMRUM-7201
+* `Session.sessionDidResetNotification` is now also posted for the first session of each process (breaking change). An observer registered before you install the agent receives it as its first did-reset notification; one registered later can miss it. It is posted after `SplunkRum.install` has set `SplunkRum.shared`, before `install` returns on the main thread, or later on the main queue when `install` is called off the main thread. After a rotation at the maximum session length, `userInfo` carries the previous session ID under `Session.previousSessionIdUserInfoKey` (`"previousSessionId"`), the value that the new `session.start` event carries in `session.previous_id` when it is sent. The first session and a rotation after the background timeout have no `userInfo`, so a missing `userInfo` does not mean that a process started. The notification is always posted on the main thread, in the order of the changes. DEMRUM-7202
 
 ### Fixed
 
