@@ -147,7 +147,7 @@ final class DefaultSessionTests: XCTestCase {
         XCTAssertEqual(retrievedSessionId, lastSessionId)
 
         // Test session right after the second session's end
-        let tolerance = defaultSession.sessionRefreshInterval + (defaultSession.refreshJob?.tolerance ?? 0.0)
+        let tolerance = defaultSession.sessionRefreshInterval + DefaultSession.refreshTolerance
         timestamp = lastSessionItem.start + maxSessionLength + tolerance + threshold
         retrievedSessionId = defaultSession.sessionId(for: timestamp)
         XCTAssertNil(retrievedSessionId)

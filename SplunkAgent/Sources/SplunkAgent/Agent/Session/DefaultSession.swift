@@ -57,6 +57,11 @@ class DefaultSession: AgentSession {
     /// The agent instance to which the session belongs.
     unowned var owner: SplunkRum?
 
+    /// The tolerance of the refresh job's timer (defined in seconds).
+    ///
+    /// A constant, so a session lookup can allow for it before the refresh job exists.
+    static let refreshTolerance: TimeInterval = 0.1
+
     /// Defines the minimum session refresh interval (defined in seconds).
     ///
     /// Default value is 1 second.
@@ -172,6 +177,7 @@ class DefaultSession: AgentSession {
         // Start a perpetual check of the session state
         refreshJob = RepeatingJob(
             interval: sessionRefreshInterval,
+            tolerance: Self.refreshTolerance,
             block: { [weak self] in
                 // We constantly check the situation.
                 // If the current state requires it, we create a new session.
@@ -214,7 +220,7 @@ class DefaultSession: AgentSession {
         // Verify that the session falls within the limits
         // defined by the configurations
         if let session,
-            session.start + maxSessionLength + sessionRefreshInterval + (refreshJob?.tolerance ?? 0.0) > timestamp
+            session.start + maxSessionLength + sessionRefreshInterval + Self.refreshTolerance > timestamp
         {
             return session
         }
