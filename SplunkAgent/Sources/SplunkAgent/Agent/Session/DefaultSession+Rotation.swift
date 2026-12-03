@@ -99,10 +99,11 @@ extension DefaultSession {
             }
         }
 
-        // We will announce that the session closing is done
+        // We will announce that the session closing is done, with the new session's previous session
         NotificationCenter.default.post(
             name: Self.sessionDidResetNotification,
-            object: currentSessionId
+            object: currentSessionId,
+            userInfo: previousSessionId.map { [Self.previousSessionIdUserInfoKey: $0] }
         )
     }
 
