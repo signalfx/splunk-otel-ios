@@ -260,83 +260,6 @@ class DefaultSession: AgentSession {
         return newSession
     }
 
-    func refreshSession() {
-        // Exceeding the limit for running in the background
-        if isInBackgroundTooLong() {
-            logger.log(level: .info) {
-                "Current session length exceeded the length limit for running in background."
-            }
-
-            enterBackground = nil
-
-            // No "previous session id" is linked, as the old "background" session
-            // does not transition to the new session smoothly.
-            rotateSession()
-
-            return
-        }
-
-        // Exceeding the limit for the length of one session
-        if isSessionTooLong() {
-            logger.log(level: .info) {
-                "Current session length exceeded the length limit."
-            }
-
-            // The old session transitions to the new session smoothly,
-            // so it is linked as the previous session.
-            rotateSession(previousSessionId: currentSessionId)
-
-            return
-        }
-    }
-
-    /// Closes the current session and starts a new one.
-    ///
-    /// The new session holds its start event until it produces telemetry. A start event still held
-    /// for the closed session is kept, as telemetry of that session can still be
-    /// buffered, in flight or still running. It is dropped once newer sessions push it out of the held starts.
-    ///
-    /// - Parameter previousSessionId: A session id of the previous session, if the old session
-    ///   "transitions smoothly" into the new session.
-    func rotateSession(previousSessionId: String? = nil) {
-        // We will announce our intention to close the session
-        NotificationCenter.default.post(
-            name: Self.sessionWillResetNotification,
-            object: currentSessionId
-        )
-
-        // Performs the closing of the existing session and creates a fresh new one
-        closeSession()
-        currentSession = createSession()
-
-        let screenName = screenNameForSessionStart()
-
-        // Reset in-memory last-activity for the new session
-        accessQueue.sync {
-            lastActivity = nil
-
-            // The replaced session's start stays held, as its late telemetry can still release it
-            holdSessionStart(
-                PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
-            )
-        }
-
-        // Save changes into cache
-        sessionsModel.sync()
-
-        // If we are rotating a session while in the background,
-        // refresh the `enterBackground` timestamp as well
-        if enterBackground != nil {
-            enterBackground = Date()
-        }
-
-        // We will announce that the session closing is done
-        NotificationCenter.default.post(
-            name: Self.sessionDidResetNotification,
-            object: currentSessionId
-        )
-    }
-
     func createSession() -> SessionItem {
         let newSession = SessionItem(
             id: String.uniqueHexIdentifier(ofLength: 32),
@@ -372,29 +295,34 @@ class DefaultSession: AgentSession {
         }
     }
 
-    func endSession() {
+    /// Closes the current session, makes a new one current and holds its start event.
+    ///
+    /// - Parameters:
+    ///   - previousSessionId: The new session's `session.previous_id`, if it has one.
+    ///   - screenName: The screen name for the new session's start event.
+    func replaceCurrentSession(previousSessionId: String?, screenName: String?) {
+        // Performs the closing of the existing session and creates a fresh new one
         closeSession()
+        currentSession = createSession()
+
+        // Reset in-memory last-activity for the new session
+        accessQueue.sync {
+            lastActivity = nil
+
+            // The replaced session's start stays held, as its late telemetry can still release it
+            holdSessionStart(
+                PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
+            )
+        }
 
         // Save changes into cache
         sessionsModel.sync()
     }
 
+    func endSession() {
+        closeSession()
 
-    // MARK: - Length checks
-
-    private func isSessionTooLong() -> Bool {
-        let sessionLength = Date().timeIntervalSince(currentSession.start)
-        return sessionLength > maxSessionLength
-    }
-
-    private func isInBackgroundTooLong() -> Bool {
-        guard
-            let enterBackground
-        else {
-            return false
-        }
-
-        let timeInBackground = Date().timeIntervalSince(enterBackground)
-        return timeInBackground > sessionTimeout
+        // Save changes into cache
+        sessionsModel.sync()
     }
 }
