@@ -105,4 +105,39 @@ extension DefaultSessionTests {
             [.willReset(closingId), .didReset(newId, previous: closingId)]
         )
     }
+
+    /// A rotation does not replace a session that something else replaced while the will-reset was posted.
+    ///
+    /// No code path does this today, as the claim on the closing session stops every other rotation.
+    /// The observer replaces the session directly to stand for a later change that breaks that rule. The
+    /// claimed rotation then leaves the replacement as the current session, announces no new session and
+    /// releases its claim.
+    func testRotationDoesNothingWhenWillResetObserverReplacedTheSession() throws {
+        let session = try DefaultSessionTestBuilder.build(named: "replacedDuringWillResetTest")
+        let recorder = SessionResetRecorder()
+        let closingId = session.currentSessionId
+        var replacementId: String?
+        let observer = NotificationCenter.default.addObserver(
+            forName: DefaultSession.sessionWillResetNotification,
+            object: nil,
+            queue: nil
+        ) { notification in
+            guard notification.object as? String == closingId else {
+                return
+            }
+
+            replacementId = session.accessQueue.sync {
+                session.replaceCurrentSessionLocked(previousSessionId: nil, screenName: nil).id
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        session.rotateSession(previousSessionId: closingId)
+        drainMainQueue()
+
+        let replacement = try XCTUnwrap(replacementId, "The observer did not replace the session.")
+        XCTAssertEqual(session.currentSessionId, replacement)
+        XCTAssertNil(session.willResetSessionId)
+        XCTAssertEqual(recorder.posts(naming: [closingId, replacement]), [.willReset(closingId)])
+    }
 }
