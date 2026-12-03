@@ -99,18 +99,32 @@ extension SessionReplay {
     // MARK: - Agent session lifecycle
 
     private func hookToAgentLifecycle() {
-        // Current session will be changed
+        // The current session has changed
         _ = NotificationCenter.default.addObserver(
             forName: DefaultSession.sessionDidResetNotification,
             object: nil,
             queue: nil
-        ) { [weak self] _ in
+        ) { [weak self] notification in
+
+            // Code that must react to every session change goes before this guard. Past it, this
+            // block only logs and counts a linked rotation: a post that names both the new and the
+            // previous session. The first session of a process and a rotation after the background
+            // timeout name no previous session, so they stop here.
+            guard
+                notification.object is String,
+                notification.userInfo?[DefaultSession.previousSessionIdUserInfoKey] is String
+            else {
+                return
+            }
 
             // If the session has been changed during the agent run, we need to pass this change
             // to the module. Opening a new session in the module closes the old one and ends the current record
             //
             // This ensures the current record will end before a new session exists in the agent
             // self?.module.openNewSession()
+            //
+            // Placed here, after the guard, the call would see only linked rotations, not the
+            // rotation after the background timeout. Move it before the guard if it is enabled.
 
             // Log the change for easier debugging
             self?.logger
