@@ -81,9 +81,10 @@ extension DefaultSession {
     ///
     /// Only the caller that claims the closing session through ``willResetSessionId`` posts its will-reset
     /// notification and rotates it; overlapping rotations of the same session, from the refresh job and
-    /// the lifecycle handlers, do nothing. The new session is created in the critical section that checks
-    /// the claim, and the did-reset notification carries that session's ID. Both notifications are posted
-    /// outside the access queue.
+    /// the lifecycle handlers, do nothing. The did-reset notification is queued in the same critical
+    /// section that creates the new session, with that session's ID, so it carries the IDs of this
+    /// rotation and keeps its place before the notification of any later rotation. It is posted after
+    /// the critical section, so observers never run on the access queue.
     ///
     /// - Parameters:
     ///   - closingSessionId: The ID of the session to close.
@@ -107,19 +108,16 @@ extension DefaultSession {
         }
 
         // We will announce our intention to close the session
-        NotificationCenter.default.post(
-            name: Self.sessionWillResetNotification,
-            object: closingSessionId
-        )
+        resetNotifications.postWillReset(closingSessionId: closingSessionId)
 
         let screenName = screenNameForSessionStart()
 
-        let newSession = accessQueue.sync { () -> SessionItem? in
+        let rotated = accessQueue.sync { () -> Bool in
             willResetSessionId = nil
 
             // Only the claimant replaces the session, so this holds unless a later change breaks that rule
             guard currentSession.id == closingSessionId else {
-                return nil
+                return false
             }
 
             let newSession = replaceCurrentSessionLocked(previousSessionId: previousSessionId, screenName: screenName)
@@ -130,19 +128,18 @@ extension DefaultSession {
                 enterBackground = isBackgroundTimeout ? nil : Date()
             }
 
-            return newSession
+            // The did-reset carries this rotation's new session and the held start's previous session
+            resetNotifications.enqueue(.init(sessionId: newSession.id, previousSessionId: previousSessionId))
+
+            return true
         }
 
-        guard let newSession else {
+        guard rotated else {
             return
         }
 
-        // We will announce that the session closing is done, with the new session's previous session
-        NotificationCenter.default.post(
-            name: Self.sessionDidResetNotification,
-            object: newSession.id,
-            userInfo: previousSessionId.map { [Self.previousSessionIdUserInfoKey: $0] }
-        )
+        // We will announce that the session closing is done
+        resetNotifications.postQueuedOnMainThread()
     }
 
 

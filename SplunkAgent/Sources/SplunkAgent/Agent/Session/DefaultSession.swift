@@ -63,6 +63,7 @@ class DefaultSession: AgentSession {
     var pendingSessionStarts: [PendingSessionStart] = []
 
     let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
+    let resetNotifications = SessionResetNotifications()
 
 
     // MARK: - Test support
