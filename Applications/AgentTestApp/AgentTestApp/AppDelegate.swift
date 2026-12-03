@@ -21,13 +21,24 @@ import SplunkAgent
 import SplunkNetwork
 import UIKit
 
+// Set APPD_STARTUP_ORDER in the AgentTestApp target's Build Settings, then rebuild.
+// - APPD_FIRST (default): Initialize AppDynamics before calling SplunkRum.install.
+// - APPD_SECOND: Initialize AppDynamics after the SplunkRum.install call.
+// - APPD_DISABLED: Run the Splunk baseline. The AppDynamics SDK stays linked but is never initialized here.
+// For either enabled mode, set APPDYNAMICS_EUM_APP_KEY in the local Xcode scheme under Run > Arguments.
+#if !APPD_FIRST && !APPD_SECOND && !APPD_DISABLED
+    #error("Set APPD_STARTUP_ORDER to APPD_FIRST, APPD_SECOND, or APPD_DISABLED.")
+#endif
+
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     // MARK: - Application lifecycle
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        startAppDynamicsIfConfigured()
+        #if APPD_FIRST
+            startAppDynamicsIfConfigured()
+        #endif
 
         // Alternative deprecated Builder setup
         //        let builder = SplunkRumBuilder(
@@ -87,6 +98,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             print("Unable to start the Splunk agent, error: \(error)")
         }
 
+        #if APPD_SECOND
+            startAppDynamicsIfConfigured()
+        #endif
+
         // Navigation Instrumentation
         SplunkRum.shared.navigation.preferences.enableAutomatedTracking = true
 
@@ -100,16 +115,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
-    private func startAppDynamicsIfConfigured() {
-        // Set APPDYNAMICS_EUM_APP_KEY in the local Xcode Run scheme for the coexistence check.
-        guard let appKey = ProcessInfo.processInfo.environment["APPDYNAMICS_EUM_APP_KEY"], !appKey.isEmpty else {
-            return
-        }
+    #if APPD_FIRST || APPD_SECOND
+        private func startAppDynamicsIfConfigured() {
+            guard let appKey = ProcessInfo.processInfo.environment["APPDYNAMICS_EUM_APP_KEY"], !appKey.isEmpty else {
+                print("AppDynamics startup skipped. Set APPDYNAMICS_EUM_APP_KEY in the local Xcode Run scheme.")
+                return
+            }
 
-        let configuration = ADEumAgentConfiguration(appKey: appKey)
-        configuration.crashReportingEnabled = false
-        ADEumInstrumentation.initWith(configuration)
-    }
+            let configuration = ADEumAgentConfiguration(appKey: appKey)
+            configuration.crashReportingEnabled = false
+            ADEumInstrumentation.initWith(configuration)
+        }
+    #endif
 
     func application(
         _: UIApplication,
