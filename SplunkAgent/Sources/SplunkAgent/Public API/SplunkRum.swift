@@ -201,6 +201,9 @@ public class SplunkRum: ObservableObject {
 
         shared = agent
 
+        // Only now can a lifecycle change or the refresh job rotate the session
+        (agent.currentSession as? DefaultSession)?.startRefreshing()
+
         return agent
     }
 

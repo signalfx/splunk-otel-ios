@@ -21,10 +21,25 @@ final class DefaultSessionTestBuilder {
 
     // MARK: - Basic builds
 
-    static func build(named: String) throws -> DefaultSession {
+    /// Builds a session with clean storage.
+    ///
+    /// - Parameters:
+    ///   - named: The name of the test, which keys the session's storage.
+    ///   - startsRefreshing: Whether the session starts refreshing, as `SplunkRum.install` makes it do.
+    ///
+    /// - Returns: The new session.
+    ///
+    /// - Throws: Nothing at present; the signature keeps existing call sites unchanged.
+    static func build(named: String, startsRefreshing: Bool = true) throws -> DefaultSession {
         // Build session with preconfigured storage
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
         let sessionModel = SessionsModel(storage: storage)
-        return DefaultSession(sessionsModel: sessionModel)
+        let session = DefaultSession(sessionsModel: sessionModel)
+
+        if startsRefreshing {
+            session.startRefreshing()
+        }
+
+        return session
     }
 }

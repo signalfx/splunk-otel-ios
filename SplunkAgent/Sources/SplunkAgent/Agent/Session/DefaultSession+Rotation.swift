@@ -22,33 +22,43 @@ extension DefaultSession {
     // MARK: - Rotations
 
     func refreshSession() {
+        let rotation = accessQueue.sync { () -> (closingSessionId: String, isBackgroundTimeout: Bool)? in
+            if isInBackgroundTooLong() {
+                return (currentSession.id, true)
+            }
+
+            if isSessionTooLong() {
+                return (currentSession.id, false)
+            }
+
+            return nil
+        }
+
+        guard let rotation else {
+            return
+        }
+
         // Exceeding the limit for running in the background
-        if isInBackgroundTooLong() {
+        if rotation.isBackgroundTimeout {
             logger.log(level: .info) {
                 "Current session length exceeded the length limit for running in background."
             }
 
-            enterBackground = nil
-
             // No "previous session id" is linked, as the old "background" session
             // does not transition to the new session smoothly.
-            rotateSession()
+            rotateSession(previousSessionId: nil, isBackgroundTimeout: true)
 
             return
         }
 
         // Exceeding the limit for the length of one session
-        if isSessionTooLong() {
-            logger.log(level: .info) {
-                "Current session length exceeded the length limit."
-            }
-
-            // The old session transitions to the new session smoothly,
-            // so it is linked as the previous session.
-            rotateSession(previousSessionId: currentSessionId)
-
-            return
+        logger.log(level: .info) {
+            "Current session length exceeded the length limit."
         }
+
+        // The old session transitions to the new session smoothly,
+        // so it is linked as the previous session.
+        rotateSession(previousSessionId: rotation.closingSessionId, isBackgroundTimeout: false)
     }
 
     /// Closes the current session and starts a new one.
@@ -60,6 +70,17 @@ extension DefaultSession {
     /// - Parameter previousSessionId: A session id of the previous session, if the old session
     ///   "transitions smoothly" into the new session.
     func rotateSession(previousSessionId: String? = nil) {
+        rotateSession(previousSessionId: previousSessionId, isBackgroundTimeout: false)
+    }
+
+    /// Closes the current session and starts a new one.
+    ///
+    /// - Parameters:
+    ///   - previousSessionId: The new session's `session.previous_id`, if the old session
+    ///     "transitions smoothly" into the new session.
+    ///   - isBackgroundTimeout: Whether the session stayed in the background for too long. The
+    ///     background mark is then cleared; otherwise a mark restarts at the rotation.
+    private func rotateSession(previousSessionId: String?, isBackgroundTimeout: Bool) {
         // We will announce our intention to close the session
         NotificationCenter.default.post(
             name: Self.sessionWillResetNotification,
@@ -70,10 +91,12 @@ extension DefaultSession {
 
         replaceCurrentSession(previousSessionId: previousSessionId, screenName: screenName)
 
-        // If we are rotating a session while in the background,
-        // refresh the `enterBackground` timestamp as well
-        if enterBackground != nil {
-            enterBackground = Date()
+        accessQueue.sync {
+            // A background timeout ends the background stay. Any other rotation while in the background
+            // refreshes the `enterBackground` timestamp, so the new session's timeout starts now.
+            if enterBackground != nil {
+                enterBackground = isBackgroundTimeout ? nil : Date()
+            }
         }
 
         // We will announce that the session closing is done
@@ -86,11 +109,13 @@ extension DefaultSession {
 
     // MARK: - Length checks
 
+    /// Callers must hold the access queue.
     private func isSessionTooLong() -> Bool {
         let sessionLength = Date().timeIntervalSince(currentSession.start)
         return sessionLength > maxSessionLength
     }
 
+    /// Callers must hold the access queue.
     private func isInBackgroundTooLong() -> Bool {
         guard
             let enterBackground

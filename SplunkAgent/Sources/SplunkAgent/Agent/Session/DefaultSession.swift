@@ -26,7 +26,7 @@ class DefaultSession: AgentSession {
     // MARK: - Private
 
     /// Serializes external access to stored data.
-    private let accessQueue: DispatchQueue
+    let accessQueue: DispatchQueue
 
     var refreshJob: RepeatingJob?
 
@@ -35,7 +35,20 @@ class DefaultSession: AgentSession {
 
     private var lastActivity: Date?
 
+    /// When the application last entered the background, until the foreground entry that follows.
+    ///
+    /// Guarded by the access queue.
     var enterBackground: Date?
+
+    /// Whether the session is refreshed and can rotate; see ``startRefreshing()``.
+    ///
+    /// Guarded by the access queue.
+    var isRefreshing = false
+
+    /// Whether a foreground entry came before ``startRefreshing()``, which then handles it.
+    ///
+    /// Guarded by the access queue.
+    var hasDeferredForegroundEntry = false
 
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
@@ -162,6 +175,10 @@ class DefaultSession: AgentSession {
 
     // MARK: - Initialization
 
+    /// Creates the session management with its first session.
+    ///
+    /// The session observes the application lifecycle from here on, but it is not refreshed, and so
+    /// not rotated, until ``startRefreshing()``.
     required init(sessionsModel: SessionsModel = SessionsModel()) {
         self.sessionsModel = sessionsModel
 
@@ -171,23 +188,8 @@ class DefaultSession: AgentSession {
         // Initiates session resuming process
         _ = currentSessionId
 
-        // Starts observing for application lifecycle
+        // Starts observing for application lifecycle, so a background entry during installation is not missed
         hookToAppLifecycle()
-
-        // Start a perpetual check of the session state
-        refreshJob = RepeatingJob(
-            interval: sessionRefreshInterval,
-            tolerance: Self.refreshTolerance,
-            block: { [weak self] in
-                // We constantly check the situation.
-                // If the current state requires it, we create a new session.
-                self?.refreshSession()
-            }
-        )
-        .resume()
-
-        // Set up the session immediately
-        refreshSession()
     }
 
     deinit {
