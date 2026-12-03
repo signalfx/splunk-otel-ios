@@ -33,12 +33,14 @@ struct SessionResetNotificationsTests {
         let notifications = SessionResetNotifications(notificationCenter: center)
         let postingRecorder = SessionResetRecorder(notificationCenter: center) { notification in
             if notification.object as? String == "first" {
-                notifications.postDidReset(.init(sessionId: "second", previousSessionId: "first"))
+                notifications.enqueue(.init(sessionId: "second", previousSessionId: "first"))
+                notifications.postQueuedOnMainThread()
             }
         }
         let passiveRecorder = SessionResetRecorder(notificationCenter: center)
 
-        notifications.postDidReset(.init(sessionId: "first", previousSessionId: nil))
+        notifications.enqueue(.init(sessionId: "first", previousSessionId: nil))
+        notifications.postQueuedOnMainThread()
 
         let expected: [SessionResetRecorder.Post] = [.didReset("first"), .didReset("second", previous: "first")]
         #expect(postingRecorder.posts(naming: ["first", "second"]) == expected)

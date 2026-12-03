@@ -147,10 +147,28 @@ final class DefaultSessionTests: XCTestCase {
         XCTAssertEqual(retrievedSessionId, lastSessionId)
 
         // Test session right after the second session's end
-        let tolerance = defaultSession.sessionRefreshInterval + (defaultSession.refreshJob?.tolerance ?? 0.0)
+        let tolerance = defaultSession.sessionRefreshInterval + DefaultSession.refreshTolerance
         timestamp = lastSessionItem.start + maxSessionLength + tolerance + threshold
         retrievedSessionId = defaultSession.sessionId(for: timestamp)
         XCTAssertNil(retrievedSessionId)
+    }
+
+    /// A lookup before refreshing starts allows for the refresh job's tolerance.
+    ///
+    /// The tolerance is a constant, so the lookup does not depend on the refresh job.
+    func testSessionLookupBeforeRefreshingAllowsForTolerance() throws {
+        let session = try DefaultSessionTestBuilder.build(named: "lookupBeforeRefreshingTest", startsRefreshing: false)
+        let maxSessionLength = 5.0
+        session.testMaxSessionLength = maxSessionLength
+        let start = session.currentSessionStart
+        let limit = maxSessionLength + session.sessionRefreshInterval
+
+        XCTAssertNil(session.refreshJob)
+        XCTAssertEqual(session.sessionId(for: start + limit + 0.05), session.currentSessionId)
+        XCTAssertNil(session.sessionId(for: start + limit + DefaultSession.refreshTolerance + 0.05))
+
+        session.startRefreshing()
+        XCTAssertEqual(session.refreshJob?.tolerance, DefaultSession.refreshTolerance)
     }
 
     /// Test whether next application launch creates a new session.

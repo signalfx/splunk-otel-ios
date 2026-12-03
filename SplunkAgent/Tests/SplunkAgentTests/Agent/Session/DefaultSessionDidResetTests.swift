@@ -252,7 +252,8 @@ extension DefaultSessionTests {
 
         /// A session does not rotate on a lifecycle change before ``DefaultSession/startRefreshing()``.
         ///
-        /// The first refresh then sees the background stay that is still marked, and rotates the session.
+        /// The foreground entry is recorded, and ``DefaultSession/startRefreshing()`` handles it: it sees the
+        /// background stay that is still marked, and rotates the session.
         func testLifecycleDoesNotRotateBeforeRefreshingStarts() throws {
             let session = try DefaultSessionTestBuilder.build(named: "notRefreshingDidResetTest", startsRefreshing: false)
             let recorder = SessionResetRecorder()
@@ -262,13 +263,64 @@ extension DefaultSessionTests {
 
             NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
             XCTAssertEqual(session.currentSessionId, previousId)
-            XCTAssertEqual(recorder.posts(naming: [previousId]), [], "The session does not watch the lifecycle yet.")
+            XCTAssertEqual(recorder.posts(naming: [previousId]), [], "The foreground entry waits for refreshing to start.")
 
             session.startRefreshing()
             let newId = session.currentSessionId
 
             XCTAssertNotEqual(newId, previousId)
             XCTAssertEqual(recorder.posts(naming: [previousId, newId]), [.willReset(previousId), .didReset(newId)])
+        }
+
+        /// A background stay that ends before ``DefaultSession/startRefreshing()`` still rotates the session.
+        ///
+        /// An installation off the main thread can run while the user leaves the app and comes back. The
+        /// session observes the lifecycle from `init`, so the background entry is marked, and the session
+        /// rotates once when refreshing starts, after the first session's did-reset.
+        func testBackgroundStayBeforeRefreshingStartsRotatesOnce() throws {
+            let session = try DefaultSessionTestBuilder.build(named: "stayBeforeRefreshingDidResetTest", startsRefreshing: false)
+            let recorder = SessionResetRecorder()
+            let initialId = session.currentSessionId
+            session.scheduleSessionStart()
+            session.testSessionTimeout = 0.2
+
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            XCTAssertNotNil(session.enterBackground, "The background entry is marked before refreshing starts.")
+
+            simulateMainThreadWait(duration: 0.5)
+            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+            XCTAssertEqual(session.currentSessionId, initialId, "The session does not rotate before refreshing starts.")
+
+            session.releaseInitialSessionNotification()
+            session.startRefreshing()
+            let newId = session.currentSessionId
+
+            // Later calls do nothing
+            session.startRefreshing()
+
+            XCTAssertNotEqual(newId, initialId)
+            XCTAssertEqual(session.currentSessionId, newId)
+            XCTAssertNil(session.enterBackground, "The foreground entry clears the background mark.")
+            XCTAssertEqual(
+                recorder.posts(naming: [initialId, newId]),
+                [.didReset(initialId), .willReset(initialId), .didReset(newId)]
+            )
+        }
+
+        /// A short background stay before ``DefaultSession/startRefreshing()`` rotates nothing.
+        func testShortBackgroundStayBeforeRefreshingStartsKeepsSession() throws {
+            let session = try DefaultSessionTestBuilder.build(named: "shortStayBeforeRefreshingDidResetTest", startsRefreshing: false)
+            let recorder = SessionResetRecorder()
+            let initialId = session.currentSessionId
+            session.testSessionTimeout = 30
+
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+            session.startRefreshing()
+
+            XCTAssertEqual(session.currentSessionId, initialId)
+            XCTAssertNil(session.enterBackground, "The foreground entry clears the background mark.")
+            XCTAssertEqual(recorder.posts(naming: [initialId]), [])
         }
 
 

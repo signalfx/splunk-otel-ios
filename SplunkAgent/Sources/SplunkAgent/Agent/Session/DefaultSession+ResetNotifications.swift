@@ -29,7 +29,8 @@ extension DefaultSession {
     ///
     /// The notification is posted once. A rotation posts it first if it is still held, and the
     /// termination drops it; a later call then posts nothing. `install` calls ``startRefreshing()``
-    /// only after this method, so a session that `install` starts cannot rotate before it.
+    /// only after this method, so a session that `install` starts cannot rotate before it: lifecycle
+    /// changes before then are only recorded.
     func releaseInitialSessionNotification() {
         resetNotifications.releaseHeld()
     }

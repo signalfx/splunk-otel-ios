@@ -21,8 +21,13 @@ import Foundation
 ///
 /// Did-reset notifications are posted on the main thread. Each one goes through a first-in,
 /// first-out queue that only the main thread empties, so a notification posted on the main thread
-/// never overtakes an earlier one that still waits for the main queue. The did-reset notification
-/// of the initial session can be held until the agent is installed.
+/// never overtakes an earlier one that still waits for the main queue. A session change enqueues
+/// its notification while it holds the session's access queue, so the queue order is the order of
+/// the changes, and posts the queue after it has released the access queue, so observers never run
+/// inside it. The did-reset notification of the initial session can be held until the agent is installed.
+///
+/// The lock is taken after the session's access queue, never before it, and nothing is called out while
+/// it is held.
 ///
 /// Will-reset notifications are posted at once, on the calling thread.
 ///
@@ -98,17 +103,14 @@ final class SessionResetNotifications: @unchecked Sendable {
 
     // MARK: - Did-reset
 
-    /// Posts a did-reset notification on the main thread, after the ones already queued.
+    /// Adds a did-reset notification to the queue, after the ones already queued.
     ///
-    /// On the main thread, it is posted before this method returns, unless an observer of another
-    /// did-reset notification calls this method: then it is posted after that one has reached every
-    /// observer. From another thread, it is posted later on the main queue.
-    func postDidReset(_ didReset: DidReset) {
+    /// Nothing is posted until ``postQueuedOnMainThread()``. The method takes only this object's lock and
+    /// calls nothing out, so it can be called while the session's access queue is held.
+    func enqueue(_ didReset: DidReset) {
         lock.withLock {
             queued.append(didReset)
         }
-
-        postQueuedOnMainThread()
     }
 
     /// Holds a did-reset notification until ``releaseHeld()``.
@@ -141,10 +143,14 @@ final class SessionResetNotifications: @unchecked Sendable {
         }
     }
 
-
-    // MARK: - Private methods
-
-    private func postQueuedOnMainThread() {
+    /// Posts the queued did-reset notifications on the main thread, oldest first.
+    ///
+    /// On the main thread, they are posted before this method returns, unless an observer of a
+    /// did-reset notification calls this method: then they are posted after that one has reached every
+    /// observer. From another thread, they are posted later on the main queue.
+    ///
+    /// Do not call it while the session's access queue is held: observers run in this call.
+    func postQueuedOnMainThread() {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
                 self?.postQueued()
@@ -155,6 +161,9 @@ final class SessionResetNotifications: @unchecked Sendable {
 
         postQueued()
     }
+
+
+    // MARK: - Private methods
 
     /// Posts the queued did-reset notifications on the main thread, oldest first.
     ///

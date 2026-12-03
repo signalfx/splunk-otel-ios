@@ -23,23 +23,33 @@ extension DefaultSession {
 
     // MARK: - Session refreshes
 
-    /// Starts refreshing the session: the application lifecycle observers, the repeating refresh job and a
-    /// first refresh.
+    /// Starts refreshing the session: the repeating refresh job and a first refresh.
     ///
     /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared` and released the first
     /// session's did-reset notification. Until then nothing rotates the session, so the first did-reset is
-    /// posted first, and an observer of any did-reset can read the installed agent. Later calls do nothing.
+    /// posted first, and an observer of any did-reset can read the installed agent. The lifecycle
+    /// observers exist from `init`; before this call they only record a background entry and a
+    /// foreground entry, and this method handles a recorded foreground entry. Later calls do nothing.
     func startRefreshing() {
-        guard refreshJob == nil else {
-            return
+        let start = accessQueue.sync { () -> (isFirst: Bool, hadForegroundEntry: Bool) in
+            guard !isRefreshing else {
+                return (false, false)
+            }
+
+            isRefreshing = true
+            defer { hasDeferredForegroundEntry = false }
+
+            return (true, hasDeferredForegroundEntry)
         }
 
-        // Starts observing for application lifecycle
-        hookToAppLifecycle()
+        guard start.isFirst else {
+            return
+        }
 
         // Start a perpetual check of the session state
         refreshJob = RepeatingJob(
             interval: sessionRefreshInterval,
+            tolerance: Self.refreshTolerance,
             block: { [weak self] in
                 // We constantly check the situation.
                 // If the current state requires it, we create a new session.
@@ -48,8 +58,14 @@ extension DefaultSession {
         )
         .resume()
 
-        // Set up the session immediately
-        refreshSession()
+        // A foreground entry during installation is handled now: a session that stayed in the
+        // background for too long is rotated
+        if start.hadForegroundEntry {
+            handleForegroundEntry()
+        }
+        else {
+            refreshSession()
+        }
     }
 
 
@@ -64,9 +80,7 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-
-                // We need to mark the time of this transition
-                self?.enterBackground = Date()
+                self?.applicationDidEnterBackground()
             }
 
             // Transitioning an application to the foreground
@@ -75,12 +89,7 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-
-                // Refresh a session and then clear the `enterBackground` timestamp
-                if self?.enterBackground != nil {
-                    self?.refreshSession()
-                    self?.enterBackground = nil
-                }
+                self?.applicationWillEnterForeground()
             }
 
             // The application is being terminated
@@ -95,5 +104,66 @@ extension DefaultSession {
             }
 
         #endif
+    }
+
+
+    // MARK: - Lifecycle handlers
+
+    /// Marks the time of the background entry, before ``startRefreshing()`` too.
+    ///
+    /// An installation off the main thread can finish after the user has left the app; the mark lets
+    /// the first refresh or the next foreground entry see how long the session stayed in the background.
+    func applicationDidEnterBackground() {
+        let timestamp = Date()
+
+        accessQueue.sync {
+            enterBackground = timestamp
+
+            // A foreground entry before this one is over; the app is in the background again
+            hasDeferredForegroundEntry = false
+        }
+    }
+
+    /// Rotates a session that stayed in the background for too long.
+    ///
+    /// Before ``startRefreshing()`` the entry is only recorded, and that method handles it.
+    func applicationWillEnterForeground() {
+        guard !deferForegroundEntry() else {
+            return
+        }
+
+        handleForegroundEntry()
+    }
+
+    /// Records a foreground entry that comes before ``startRefreshing()``.
+    ///
+    /// - Returns: `true` if the entry is deferred to ``startRefreshing()``.
+    private func deferForegroundEntry() -> Bool {
+        accessQueue.sync {
+            guard !isRefreshing else {
+                return false
+            }
+
+            hasDeferredForegroundEntry = true
+
+            return true
+        }
+    }
+
+    /// Refreshes the session after a background stay, then clears the background mark.
+    private func handleForegroundEntry() {
+        let wasInBackground = accessQueue.sync {
+            enterBackground != nil
+        }
+
+        guard wasInBackground else {
+            return
+        }
+
+        refreshSession()
+
+        accessQueue.sync {
+            enterBackground = nil
+        }
     }
 }
