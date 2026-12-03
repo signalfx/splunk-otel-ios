@@ -58,12 +58,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         //            .networkInstrumentation(enabled: true)
         //            .build()
 
-        let endpointConfig = EndpointConfiguration(
-            realm: "realm",
-            rumAccessToken: "token"
-        )
         let agentConfig = AgentConfiguration(
-            endpoint: endpointConfig,
+            endpoint: splunkEndpointFromEnvironment(),
             appName: "AgentTestApp",
             deploymentEnvironment: "dev"
         )
@@ -95,7 +91,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             )
         }
         catch {
-            print("Unable to start the Splunk agent, error: \(error)")
+            // Configuration errors can include the supplied RUM access token.
+            print("Unable to start the Splunk agent. Check the local Run scheme and endpoint configuration.")
         }
 
         #if APPD_SECOND
@@ -113,6 +110,20 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         SplunkRum.shared.globalAttributes[string: "secret"] = "Red bull"
 
         return true
+    }
+
+    private func splunkEndpointFromEnvironment() -> EndpointConfiguration? {
+        // Set both variables in the local Xcode scheme under Run > Arguments > Environment Variables.
+        let environment = ProcessInfo.processInfo.environment
+        guard
+            let realm = environment["SPLUNK_RUM_REALM"], !realm.isEmpty,
+            let token = environment["SPLUNK_RUM_ACCESS_TOKEN"], !token.isEmpty
+        else {
+            print("Splunk endpoint deferred. Set SPLUNK_RUM_REALM and SPLUNK_RUM_ACCESS_TOKEN in the local Xcode Run scheme.")
+            return nil
+        }
+
+        return EndpointConfiguration(realm: realm, rumAccessToken: token)
     }
 
     #if APPD_FIRST || APPD_SECOND
