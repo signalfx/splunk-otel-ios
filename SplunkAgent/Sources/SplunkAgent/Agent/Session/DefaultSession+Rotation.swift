@@ -46,7 +46,7 @@ extension DefaultSession {
 
             // No "previous session id" is linked, as the old "background" session
             // does not transition to the new session smoothly.
-            rotateSession(previousSessionId: nil, isBackgroundTimeout: true)
+            rotateSession(closingSessionId: rotation.closingSessionId, previousSessionId: nil, isBackgroundTimeout: true)
 
             return
         }
@@ -58,7 +58,11 @@ extension DefaultSession {
 
         // The old session transitions to the new session smoothly,
         // so it is linked as the previous session.
-        rotateSession(previousSessionId: rotation.closingSessionId, isBackgroundTimeout: false)
+        rotateSession(
+            closingSessionId: rotation.closingSessionId,
+            previousSessionId: rotation.closingSessionId,
+            isBackgroundTimeout: false
+        )
     }
 
     /// Closes the current session and starts a new one.
@@ -70,39 +74,73 @@ extension DefaultSession {
     /// - Parameter previousSessionId: A session id of the previous session, if the old session
     ///   "transitions smoothly" into the new session.
     func rotateSession(previousSessionId: String? = nil) {
-        rotateSession(previousSessionId: previousSessionId, isBackgroundTimeout: false)
+        rotateSession(closingSessionId: currentSessionId, previousSessionId: previousSessionId, isBackgroundTimeout: false)
     }
 
-    /// Closes the current session and starts a new one.
+    /// Rotates the session if it is still the closing session.
+    ///
+    /// Only the caller that claims the closing session through ``willResetSessionId`` posts its will-reset
+    /// notification and rotates it; overlapping rotations of the same session, from the refresh job and
+    /// the lifecycle handlers, do nothing. The new session is created in the critical section that checks
+    /// the claim, and the did-reset notification carries that session's ID. Both notifications are posted
+    /// outside the access queue.
     ///
     /// - Parameters:
+    ///   - closingSessionId: The ID of the session to close.
     ///   - previousSessionId: The new session's `session.previous_id`, if the old session
     ///     "transitions smoothly" into the new session.
     ///   - isBackgroundTimeout: Whether the session stayed in the background for too long. The
     ///     background mark is then cleared; otherwise a mark restarts at the rotation.
-    private func rotateSession(previousSessionId: String?, isBackgroundTimeout: Bool) {
+    private func rotateSession(closingSessionId: String, previousSessionId: String?, isBackgroundTimeout: Bool) {
+        let claimed = accessQueue.sync { () -> Bool in
+            guard currentSession.id == closingSessionId, willResetSessionId != closingSessionId else {
+                return false
+            }
+
+            willResetSessionId = closingSessionId
+
+            return true
+        }
+
+        guard claimed else {
+            return
+        }
+
         // We will announce our intention to close the session
         NotificationCenter.default.post(
             name: Self.sessionWillResetNotification,
-            object: currentSessionId
+            object: closingSessionId
         )
 
         let screenName = screenNameForSessionStart()
 
-        replaceCurrentSession(previousSessionId: previousSessionId, screenName: screenName)
+        let newSession = accessQueue.sync { () -> SessionItem? in
+            willResetSessionId = nil
 
-        accessQueue.sync {
+            // Only the claimant replaces the session, so this holds unless a later change breaks that rule
+            guard currentSession.id == closingSessionId else {
+                return nil
+            }
+
+            let newSession = replaceCurrentSessionLocked(previousSessionId: previousSessionId, screenName: screenName)
+
             // A background timeout ends the background stay. Any other rotation while in the background
             // refreshes the `enterBackground` timestamp, so the new session's timeout starts now.
             if enterBackground != nil {
                 enterBackground = isBackgroundTimeout ? nil : Date()
             }
+
+            return newSession
+        }
+
+        guard let newSession else {
+            return
         }
 
         // We will announce that the session closing is done, with the new session's previous session
         NotificationCenter.default.post(
             name: Self.sessionDidResetNotification,
-            object: currentSessionId,
+            object: newSession.id,
             userInfo: previousSessionId.map { [Self.previousSessionIdUserInfoKey: $0] }
         )
     }

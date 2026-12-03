@@ -40,6 +40,12 @@ class DefaultSession: AgentSession {
     /// Guarded by the access queue.
     var enterBackground: Date?
 
+    /// The session whose rotation has claimed the will-reset notification and not yet finished.
+    ///
+    /// Guarded by the access queue. Other callers that rotate the same session see it and do nothing,
+    /// so the will-reset notification is posted once for each closing session.
+    var willResetSessionId: String?
+
     /// Whether the session is refreshed and can rotate; see ``startRefreshing()``.
     ///
     /// Guarded by the access queue.
@@ -305,26 +311,30 @@ class DefaultSession: AgentSession {
 
     /// Closes the current session, makes a new one current and holds its start event.
     ///
+    /// Callers must hold the access queue, and must not post notifications in it.
+    ///
     /// - Parameters:
     ///   - previousSessionId: The new session's `session.previous_id`, if it has one.
     ///   - screenName: The screen name for the new session's start event.
-    func replaceCurrentSession(previousSessionId: String?, screenName: String?) {
+    ///
+    /// - Returns: The new current session.
+    func replaceCurrentSessionLocked(previousSessionId: String?, screenName: String?) -> SessionItem {
         // Performs the closing of the existing session and creates a fresh new one
         closeSession()
         currentSession = createSession()
 
         // Reset in-memory last-activity for the new session
-        accessQueue.sync {
-            lastActivity = nil
+        lastActivity = nil
 
-            // The replaced session's start stays held, as its late telemetry can still release it
-            holdSessionStart(
-                PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
-            )
-        }
+        // The replaced session's start stays held, as its late telemetry can still release it
+        holdSessionStart(
+            PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
+        )
 
         // Save changes into cache
         sessionsModel.sync()
+
+        return currentSession
     }
 
     func endSession() {
