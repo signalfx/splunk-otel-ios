@@ -24,7 +24,7 @@ import Foundation
 /// never overtakes an earlier one that still waits for the main queue. A session change enqueues
 /// its notification while it holds the session's access queue, so the queue order is the order of
 /// the changes, and posts the queue after it has released the access queue, so observers never run
-/// inside it.
+/// inside it. The did-reset notification of the initial session can be held until the agent is installed.
 ///
 /// The lock is taken after the session's access queue, never before it, and nothing is called out while
 /// it is held.
@@ -36,7 +36,7 @@ import Foundation
 /// is posted at once, so the observers that come after that observer receive it before the current
 /// did-reset notification. No public API can change the session from an observer.
 ///
-/// `@unchecked Sendable`: the queued notifications, and whether they are being posted, are
+/// `@unchecked Sendable`: the held and queued notifications, and whether they are being posted, are
 /// guarded by `lock`; the other stored properties are constants. Under Swift 6, a `Mutex` (iOS 18)
 /// would let the compiler check this.
 final class SessionResetNotifications: @unchecked Sendable {
@@ -66,6 +66,9 @@ final class SessionResetNotifications: @unchecked Sendable {
 
     private let lock = NSLock()
 
+    /// The did-reset notification of the initial session, held until ``releaseHeld()``.
+    private var held: DidReset?
+
     /// Did-reset notifications waiting to be posted on the main thread, oldest first.
     private var queued: [DidReset] = []
 
@@ -87,6 +90,9 @@ final class SessionResetNotifications: @unchecked Sendable {
     // MARK: - Will-reset
 
     /// Posts the will-reset notification for the closing session on the calling thread.
+    ///
+    /// To announce earlier changes first, call ``releaseHeld()`` before this method. An observer of
+    /// those changes can replace the closing session, so check that it is still current.
     func postWillReset(closingSessionId: String) {
         notificationCenter.post(
             name: DefaultSession.sessionWillResetNotification,
@@ -104,6 +110,36 @@ final class SessionResetNotifications: @unchecked Sendable {
     func enqueue(_ didReset: DidReset) {
         lock.withLock {
             queued.append(didReset)
+        }
+    }
+
+    /// Holds a did-reset notification until ``releaseHeld()``.
+    func hold(_ didReset: DidReset) {
+        lock.withLock {
+            held = didReset
+        }
+    }
+
+    /// Posts the held did-reset notification, if there is one, after the ones already queued.
+    ///
+    /// On the main thread, the queue is posted before this method returns, unless an observer of a
+    /// did-reset notification calls this method: then it is posted after that one has reached every
+    /// observer. From another thread, it is posted later on the main queue.
+    func releaseHeld() {
+        lock.withLock {
+            if let held {
+                queued.append(held)
+                self.held = nil
+            }
+        }
+
+        postQueuedOnMainThread()
+    }
+
+    /// Drops the held did-reset notification, so it is never posted.
+    func dropHeld() {
+        lock.withLock {
+            held = nil
         }
     }
 

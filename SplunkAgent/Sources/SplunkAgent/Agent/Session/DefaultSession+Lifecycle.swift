@@ -25,8 +25,9 @@ extension DefaultSession {
 
     /// Starts refreshing the session: the repeating refresh job and a first refresh.
     ///
-    /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared`. Until then nothing
-    /// rotates the session, so an observer of any did-reset can read the installed agent. The lifecycle
+    /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared` and released the first
+    /// session's did-reset notification. Until then nothing rotates the session, so the first did-reset is
+    /// posted first, and an observer of any did-reset can read the installed agent. The lifecycle
     /// observers exist from `init`; before this call they only record a background entry and a
     /// foreground entry, and this method handles a recorded foreground entry. Later calls do nothing.
     func startRefreshing() {

@@ -201,7 +201,11 @@ public class SplunkRum: ObservableObject {
 
         shared = agent
 
-        // Only now can a lifecycle change or the refresh job rotate the session
+        // The first session is announced only now, so an observer can read the installed agent
+        // from `SplunkRum.shared`. On the main thread it is announced before `install` returns.
+        (agent.currentSession as? DefaultSession)?.releaseInitialSessionNotification()
+
+        // Only after that announcement can a lifecycle change or the refresh job rotate the session
         (agent.currentSession as? DefaultSession)?.startRefreshing()
 
         return agent
@@ -286,7 +290,8 @@ public class SplunkRum: ObservableObject {
         eventManager = try DefaultEventManager(with: configuration, agent: self)
         initializeEvents["event_manager_initialized"] = Date()
 
-        // The initial session holds its start event until the session produces telemetry
+        // The initial session holds its start event until the session produces telemetry,
+        // and its did-reset notification until `install` has set `SplunkRum.shared`
         (currentSession as? DefaultSession)?.scheduleSessionStart()
 
         // Store module configurations for later use in module customization

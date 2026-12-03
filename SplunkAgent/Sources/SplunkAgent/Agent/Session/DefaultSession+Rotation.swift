@@ -71,6 +71,9 @@ extension DefaultSession {
     /// for the closed session is kept, as telemetry of that session can still be
     /// buffered, in flight or still running. It is dropped once newer sessions push it out of the held starts.
     ///
+    /// The did-reset notifications of earlier changes are posted first. If an observer of them has
+    /// already replaced the session, this rotation does not happen.
+    ///
     /// - Parameter previousSessionId: A session id of the previous session, if the old session
     ///   "transitions smoothly" into the new session.
     func rotateSession(previousSessionId: String? = nil) {
@@ -93,6 +96,9 @@ extension DefaultSession {
     ///   - isBackgroundTimeout: Whether the session stayed in the background for too long. The
     ///     background mark is then cleared; otherwise a mark restarts at the rotation.
     private func rotateSession(closingSessionId: String, previousSessionId: String?, isBackgroundTimeout: Bool) {
+        // Earlier changes are announced first. An observer of them can already have replaced the session
+        resetNotifications.releaseHeld()
+
         let claimed = accessQueue.sync { () -> Bool in
             guard currentSession.id == closingSessionId, willResetSessionId != closingSessionId else {
                 return false

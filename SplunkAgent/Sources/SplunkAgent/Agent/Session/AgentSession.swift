@@ -65,7 +65,8 @@ protocol AgentSession: ActivityTracker {
     /// There is no `userInfo` dictionary.
     static var sessionWillResetNotification: Notification.Name { get }
 
-    /// A notification that posts after the current session did change.
+    /// A notification that posts on the main thread after the current session did change, including
+    /// when the first session of a process is created.
     ///
     /// The `object` of the notification is a string with the ID of the new session. When the new
     /// session has a previous session ID, the `userInfo` dictionary holds it under

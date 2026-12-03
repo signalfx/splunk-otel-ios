@@ -19,7 +19,6 @@ internal import CiscoLogger
 import Foundation
 internal import SplunkCommon
 
-
 /// The object implements the management of the current session.
 class DefaultSession: AgentSession {
 
@@ -166,7 +165,8 @@ class DefaultSession: AgentSession {
         }
     }
 
-    /// Holds the start event of the initial session until the session produces telemetry.
+    /// Holds the start event of the initial session until the session produces telemetry, and its
+    /// did-reset notification until ``releaseInitialSessionNotification()``.
     ///
     /// A session without telemetry then contains no events at all, instead of a lone
     /// zero-duration session start event. Sessions created by ``rotateSession(previousSessionId:)``
@@ -176,6 +176,7 @@ class DefaultSession: AgentSession {
 
         accessQueue.sync {
             holdSessionStart(PendingSessionStart(session: currentSession, previousSessionId: nil, screenName: screenName))
+            resetNotifications.hold(.init(sessionId: currentSession.id, previousSessionId: nil))
         }
     }
 
@@ -340,6 +341,8 @@ class DefaultSession: AgentSession {
 
     func endSession() {
         closeSession()
+        // Nothing is posted at termination, so a held did-reset of the initial session is dropped
+        resetNotifications.dropHeld()
 
         // Save changes into cache
         sessionsModel.sync()
