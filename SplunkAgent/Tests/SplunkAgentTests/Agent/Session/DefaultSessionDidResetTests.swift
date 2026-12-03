@@ -323,6 +323,26 @@ extension DefaultSessionTests {
             XCTAssertEqual(recorder.posts(naming: [initialId]), [])
         }
 
+        /// A foreground entry before ``DefaultSession/startRefreshing()`` ends the background stay at once.
+        ///
+        /// The time between the foreground entry and ``DefaultSession/startRefreshing()`` does not count
+        /// toward the background timeout, so a stay within the timeout rotates nothing.
+        func testForegroundTimeBeforeRefreshingStartsDoesNotCount() throws {
+            let session = try DefaultSessionTestBuilder.build(named: "foregroundTimeBeforeRefreshingDidResetTest", startsRefreshing: false)
+            let recorder = SessionResetRecorder()
+            let initialId = session.currentSessionId
+            session.testSessionTimeout = 1
+            session.enterBackground = Date().addingTimeInterval(-0.5)
+
+            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+            Thread.sleep(forTimeInterval: 1)
+            session.startRefreshing()
+
+            XCTAssertEqual(session.currentSessionId, initialId)
+            XCTAssertNil(session.enterBackground, "The foreground entry clears the background mark.")
+            XCTAssertEqual(recorder.posts(naming: [initialId]), [])
+        }
+
 
         // MARK: - Background timeout triggers
 

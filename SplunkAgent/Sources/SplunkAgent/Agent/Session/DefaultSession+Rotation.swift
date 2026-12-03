@@ -158,7 +158,7 @@ extension DefaultSession {
     }
 
     /// Callers must hold the access queue.
-    private func isInBackgroundTooLong() -> Bool {
+    func isInBackgroundTooLong() -> Bool {
         guard
             let enterBackground
         else {

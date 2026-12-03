@@ -137,6 +137,9 @@ extension DefaultSession {
 
     /// Records a foreground entry that comes before ``startRefreshing()``.
     ///
+    /// A background stay within the timeout ends here, so the time until ``startRefreshing()`` does not
+    /// count toward the timeout. A stay past the timeout stays marked for ``startRefreshing()``.
+    ///
     /// - Returns: `true` if the entry is deferred to ``startRefreshing()``.
     private func deferForegroundEntry() -> Bool {
         accessQueue.sync {
@@ -145,6 +148,10 @@ extension DefaultSession {
             }
 
             hasDeferredForegroundEntry = true
+
+            if !isInBackgroundTooLong() {
+                enterBackground = nil
+            }
 
             return true
         }
