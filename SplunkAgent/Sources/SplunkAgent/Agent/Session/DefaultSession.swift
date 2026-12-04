@@ -62,7 +62,12 @@ class DefaultSession: AgentSession {
     var pendingSessionStarts: [PendingSessionStart] = []
 
     let logger: DefaultLogAgent
-    let resetNotifications = SessionResetNotifications()
+
+    /// The center for application lifecycle notifications and the session's reset notifications.
+    let notificationCenter: NotificationCenter
+
+    /// Posts the session's reset notifications on `notificationCenter`.
+    let resetNotifications: SessionResetNotifications
 
 
     // MARK: - Test support
@@ -170,12 +175,16 @@ class DefaultSession: AgentSession {
     ///   - sessionsModel: The storage of the sessions.
     ///   - logPoolName: The log pool that the session's logger writes to. A test gives a pool of its own,
     ///     so that other tests cannot change or silence the pool it reads.
+    ///   - notificationCenter: The center for lifecycle notifications and the session's reset notifications.
     required init(
         sessionsModel: SessionsModel = SessionsModel(),
-        logPoolName: String = PackageIdentifier.instance()
+        logPoolName: String = PackageIdentifier.instance(),
+        notificationCenter: NotificationCenter = .default
     ) {
         self.sessionsModel = sessionsModel
         logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
+        self.notificationCenter = notificationCenter
+        resetNotifications = SessionResetNotifications(notificationCenter: notificationCenter)
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
         accessQueue = DispatchQueue(label: queueName)

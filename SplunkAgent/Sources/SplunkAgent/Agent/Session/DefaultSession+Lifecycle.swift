@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import Foundation
+
 #if os(iOS) || os(tvOS) || os(visionOS)
     import UIKit
 #endif
@@ -75,7 +77,7 @@ extension DefaultSession {
         #if os(iOS) || os(tvOS) || os(visionOS)
 
             // Transitioning an application to the background
-            _ = NotificationCenter.default.addObserver(
+            _ = notificationCenter.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,
                 queue: nil
@@ -84,7 +86,7 @@ extension DefaultSession {
             }
 
             // Transitioning an application to the foreground
-            _ = NotificationCenter.default.addObserver(
+            _ = notificationCenter.addObserver(
                 forName: UIApplication.willEnterForegroundNotification,
                 object: nil,
                 queue: nil
@@ -93,7 +95,7 @@ extension DefaultSession {
             }
 
             // The application is being terminated
-            _ = NotificationCenter.default.addObserver(
+            _ = notificationCenter.addObserver(
                 forName: UIApplication.willTerminateNotification,
                 object: nil,
                 queue: nil
