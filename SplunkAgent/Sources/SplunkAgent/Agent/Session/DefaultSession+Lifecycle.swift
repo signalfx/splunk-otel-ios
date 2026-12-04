@@ -78,7 +78,7 @@ extension DefaultSession {
         #if os(iOS) || os(tvOS) || os(visionOS)
 
             // Transitioning an application to the background
-            _ = notificationCenter.addObserver(
+            let backgroundObserver = notificationCenter.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,
                 queue: nil
@@ -87,7 +87,7 @@ extension DefaultSession {
             }
 
             // Transitioning an application to the foreground
-            _ = notificationCenter.addObserver(
+            let foregroundObserver = notificationCenter.addObserver(
                 forName: UIApplication.willEnterForegroundNotification,
                 object: nil,
                 queue: nil
@@ -98,7 +98,7 @@ extension DefaultSession {
             // The application is active. The foreground entry before it has usually cleared the
             // background mark already; this also clears a mark set during a launch whose foreground
             // entry was not observed.
-            _ = notificationCenter.addObserver(
+            let activeObserver = notificationCenter.addObserver(
                 forName: UIApplication.didBecomeActiveNotification,
                 object: nil,
                 queue: nil
@@ -107,7 +107,7 @@ extension DefaultSession {
             }
 
             // The application is being terminated
-            _ = notificationCenter.addObserver(
+            let terminationObserver = notificationCenter.addObserver(
                 forName: UIApplication.willTerminateNotification,
                 object: nil,
                 queue: nil
@@ -116,6 +116,8 @@ extension DefaultSession {
                 // We need to end current session
                 self?.endSession()
             }
+
+            lifecycleObservers += [backgroundObserver, foregroundObserver, activeObserver, terminationObserver]
 
         #endif
     }
