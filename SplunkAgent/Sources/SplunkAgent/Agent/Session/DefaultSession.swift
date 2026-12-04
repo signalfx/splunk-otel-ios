@@ -286,7 +286,7 @@ class DefaultSession: AgentSession {
         let screenName = screenNameForSessionStart()
 
         let created = synchronized { () -> SessionItem? in
-            guard isActivated, !allowBackgroundSessionCreation, currentSession == nil else {
+            guard isActivated, !isTerminating, !allowBackgroundSessionCreation, currentSession == nil else {
                 return nil
             }
 
