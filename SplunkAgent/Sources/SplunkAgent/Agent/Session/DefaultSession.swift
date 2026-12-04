@@ -81,6 +81,9 @@ class DefaultSession: AgentSession {
     /// Reads the application state; see ``currentApplicationActivity()``.
     let applicationActivity: () -> ApplicationActivity
 
+    /// The tokens of the lifecycle observers on `notificationCenter`, removed in `deinit`.
+    var lifecycleObservers: [NSObjectProtocol] = []
+
 
     // MARK: - Test support
 
@@ -228,6 +231,8 @@ class DefaultSession: AgentSession {
     deinit {
         refreshJob?.suspend()
         refreshJob = nil
+
+        lifecycleObservers.forEach(notificationCenter.removeObserver)
     }
 
 
