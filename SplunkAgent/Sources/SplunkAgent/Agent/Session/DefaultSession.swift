@@ -16,6 +16,7 @@ limitations under the License.
 */
 
 internal import CiscoLogger
+import Combine
 import Foundation
 internal import SplunkCommon
 
@@ -55,6 +56,14 @@ class DefaultSession: AgentSession {
     /// Guarded by the access queue.
     var hasDeferredForegroundEntry = false
 
+    /// Reads the application state again on the main thread if it was unknown at installation.
+    ///
+    /// Set once, by ``startTimeoutIfInstalledInBackground()``.
+    var launchObservation: AnyCancellable?
+
+    /// Whether the installation's state check still waits for a known state, accessed only on `accessQueue`.
+    private var isLaunchCheckPending = false
+
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
     /// Holds the current session and the sessions it replaced, as their late telemetry still carries their
@@ -62,7 +71,18 @@ class DefaultSession: AgentSession {
     var pendingSessionStarts: [PendingSessionStart] = []
 
     let logger: DefaultLogAgent
-    let resetNotifications = SessionResetNotifications()
+
+    /// The center for application lifecycle notifications and the session's reset notifications.
+    let notificationCenter: NotificationCenter
+
+    /// Posts the session's reset notifications on `notificationCenter`.
+    let resetNotifications: SessionResetNotifications
+
+    /// Reads the application state; see ``currentApplicationActivity()``.
+    let applicationActivity: () -> ApplicationActivity
+
+    /// The tokens of the lifecycle observers on `notificationCenter`, removed in `deinit`.
+    var lifecycleObservers: [NSObjectProtocol] = []
 
 
     // MARK: - Test support
@@ -85,28 +105,6 @@ class DefaultSession: AgentSession {
     ///
     /// Default value is 1 second.
     var sessionRefreshInterval: Double = 1
-
-    /// Session inactivity timeout (defined in seconds).
-    ///
-    /// Default value is 15 minutes.
-    var sessionTimeout: Double {
-        let unitTest = testSessionTimeout
-        let configuration = owner?.agentConfiguration.sessionTimeout
-        let defaultValue = ConfigurationDefaults.sessionTimeout
-
-        return unitTest ?? configuration ?? defaultValue
-    }
-
-    /// The maximal length of one session (defined in seconds).
-    ///
-    /// Default value is 1 hour.
-    var maxSessionLength: Double {
-        let unitTest = testMaxSessionLength
-        let configuration = owner?.agentConfiguration.maxSessionLength
-        let defaultValue = ConfigurationDefaults.maxSessionLength
-
-        return unitTest ?? configuration ?? defaultValue
-    }
 
 
     // MARK: - Computed properties
@@ -181,6 +179,20 @@ class DefaultSession: AgentSession {
     }
 
 
+    // MARK: - Installation state check
+
+    /// Sets whether the installation's state check waits for a known state, and returns the previous value.
+    @discardableResult
+    func setLaunchCheckPending(_ isPending: Bool) -> Bool {
+        accessQueue.sync {
+            let wasPending = isLaunchCheckPending
+            isLaunchCheckPending = isPending
+
+            return wasPending
+        }
+    }
+
+
     // MARK: - Initialization
 
     /// Creates the session management with its first session.
@@ -192,12 +204,19 @@ class DefaultSession: AgentSession {
     ///   - sessionsModel: The storage of the sessions.
     ///   - logPoolName: The log pool that the session's logger writes to. A test gives a pool of its own,
     ///     so that other tests cannot change or silence the pool it reads.
+    ///   - notificationCenter: The center for lifecycle notifications and the session's reset notifications.
+    ///   - applicationActivity: Reads the application state.
     required init(
         sessionsModel: SessionsModel = SessionsModel(),
-        logPoolName: String = PackageIdentifier.instance()
+        logPoolName: String = PackageIdentifier.instance(),
+        notificationCenter: NotificationCenter = .default,
+        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity
     ) {
         self.sessionsModel = sessionsModel
         logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
+        self.notificationCenter = notificationCenter
+        self.applicationActivity = applicationActivity
+        resetNotifications = SessionResetNotifications(notificationCenter: notificationCenter)
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
         accessQueue = DispatchQueue(label: queueName)
@@ -212,6 +231,8 @@ class DefaultSession: AgentSession {
     deinit {
         refreshJob?.suspend()
         refreshJob = nil
+
+        lifecycleObservers.forEach(notificationCenter.removeObserver)
     }
 
 
