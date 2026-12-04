@@ -45,6 +45,19 @@ public final class AppStart {
 
     // MARK: - Private
 
+    private static let sceneLifecycleEnabled =
+        Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") != nil
+
+    // Mac apps (including iOS apps running on a Mac) can launch for background
+    // work without a matching app-level didEnterBackground notification. In
+    // those environments, its absence cannot prove a user-initiated scene launch.
+    #if targetEnvironment(macCatalyst)
+        private static let backgroundEntryNotificationIsReliable = false
+    #else
+        private static let backgroundEntryNotificationIsReliable =
+            !ProcessInfo.processInfo.isiOSAppOnMac
+    #endif
+
     private let lock = NSLock()
     private var state: AppStartReducer.State
     private var agentInitializeSpanData: AgentInitializeSpanData?
@@ -92,7 +105,9 @@ public final class AppStart {
                 launchOrigin: prewarmed ? .prewarmed : .unknown,
                 didFinishLaunching: nil,
                 foregroundBoundary: nil,
-                didBecomeActive: nil
+                didBecomeActive: nil,
+                sceneLifecycleEnabled: Self.sceneLifecycleEnabled,
+                backgroundEntryNotificationIsReliable: Self.backgroundEntryNotificationIsReliable
             )
         )
 

@@ -113,6 +113,13 @@ enum AppStartReducer {
         case unknown
     }
 
+    enum ForegroundApplicationState: Equatable {
+        case active
+        case background
+        case inactive
+        case unknown
+    }
+
     enum ForegroundBoundary: Equatable {
         case hybrid(Date)
         case native(Date)
@@ -146,6 +153,10 @@ enum AppStartReducer {
         var foregroundBoundary: ForegroundBoundary?
         var didBecomeActive: Date?
         var hybridHandoff: HybridHandoff = .notReceived
+        var didEnterBackground = false
+        var sceneLifecycleEnabled = false
+        var backgroundEntryNotificationIsReliable = false
+        var foregroundApplicationState: ForegroundApplicationState = .unknown
     }
 
 
@@ -153,7 +164,7 @@ enum AppStartReducer {
 
     enum Event {
         case didFinishLaunching(Date, LaunchOrigin)
-        case willEnterForeground(Date)
+        case willEnterForeground(Date, ForegroundApplicationState = .unknown)
         case didBecomeActive(Date)
         case willResignActive
         case didEnterBackground
@@ -222,7 +233,7 @@ enum AppStartReducer {
         event: Event
     ) -> Result {
         switch event {
-        case let .willEnterForeground(timestamp):
+        case let .willEnterForeground(timestamp, _):
             return (.foregrounding(resolution, timestamp), nil)
 
         case .didBecomeActive:
@@ -248,7 +259,7 @@ enum AppStartReducer {
         case let .didBecomeActive(end):
             return resolveHotStart(resolution: resolution, start: start, end: end)
 
-        case let .willEnterForeground(timestamp):
+        case let .willEnterForeground(timestamp, _):
             let reason = AppStartSuppressionReason.conflictingLifecycleEvidence
             return (
                 .foregrounding(.invalidActivation(reason), timestamp),

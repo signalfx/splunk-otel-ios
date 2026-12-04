@@ -34,8 +34,12 @@ extension AppStartReducer {
                 )
             )
 
-        case let .willEnterForeground(timestamp):
-            return reduceInitialForeground(evidence: evidence, timestamp: timestamp)
+        case let .willEnterForeground(timestamp, applicationState):
+            return reduceInitialForeground(
+                evidence: evidence,
+                timestamp: timestamp,
+                applicationState: applicationState
+            )
 
         case let .didBecomeActive(timestamp):
             return resolve(evidence.recordingActivation(timestamp))
@@ -96,7 +100,8 @@ extension AppStartReducer {
 
     private static func reduceInitialForeground(
         evidence: Evidence,
-        timestamp: Date
+        timestamp: Date,
+        applicationState: ForegroundApplicationState
     ) -> Result {
         guard !evidence.hasNativeForegroundBoundary else {
             let reason = AppStartSuppressionReason.conflictingLifecycleEvidence
@@ -114,7 +119,12 @@ extension AppStartReducer {
             )
         }
 
-        return resolve(evidence.recordingForeground(timestamp))
+        return resolve(
+            evidence.recordingForeground(
+                timestamp,
+                applicationState: applicationState
+            )
+        )
     }
 
     private static func reduceInitialBackground(_ evidence: Evidence) -> Result {
@@ -158,6 +168,10 @@ extension AppStartReducer {
             return resolveWarmStart(evidence, end: end)
 
         case .background:
+            if isForegroundSceneLaunch(evidence) {
+                return resolveColdStart(evidence, end: end, allowForegroundBoundary: true)
+            }
+
             return resolveWarmStart(evidence, end: end)
 
         case .prewarmed:
@@ -173,9 +187,10 @@ extension AppStartReducer {
 
     private static func resolveColdStart(
         _ evidence: Evidence,
-        end: Date
+        end: Date,
+        allowForegroundBoundary: Bool = false
     ) -> Result {
-        guard evidence.willEnterForeground == nil else {
+        guard allowForegroundBoundary || evidence.willEnterForeground == nil else {
             return suppressed(.conflictingLaunchOrigin)
         }
 
@@ -189,6 +204,26 @@ extension AppStartReducer {
             end: end,
             events: evidence.coldEvents
         )
+    }
+
+    /// A scene-based app can report `.background` during a user-initiated launch.
+    ///
+    /// Only infer a foreground scene launch when app-level background notifications
+    /// are reliable and UIApplication is inactive at the foreground boundary. The
+    /// duration guard runs after this decision.
+    private static func isForegroundSceneLaunch(_ evidence: Evidence) -> Bool {
+        guard evidence.sceneLifecycleEnabled,
+            evidence.backgroundEntryNotificationIsReliable,
+            evidence.foregroundApplicationState == .inactive,
+            evidence.hybridHandoff == .notReceived,
+            !evidence.didEnterBackground,
+            evidence.willEnterForeground != nil,
+            evidence.processStart != nil
+        else {
+            return false
+        }
+
+        return true
     }
 
     private static func resolveWarmStart(
