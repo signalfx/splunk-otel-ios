@@ -69,6 +69,9 @@ class DefaultSession: AgentSession {
     /// Posts the session's reset notifications on `notificationCenter`.
     let resetNotifications: SessionResetNotifications
 
+    /// Reads the application state; see ``currentApplicationActivity()``.
+    let applicationActivity: () -> ApplicationActivity
+
 
     // MARK: - Test support
 
@@ -176,14 +179,17 @@ class DefaultSession: AgentSession {
     ///   - logPoolName: The log pool that the session's logger writes to. A test gives a pool of its own,
     ///     so that other tests cannot change or silence the pool it reads.
     ///   - notificationCenter: The center for lifecycle notifications and the session's reset notifications.
+    ///   - applicationActivity: Reads the application state.
     required init(
         sessionsModel: SessionsModel = SessionsModel(),
         logPoolName: String = PackageIdentifier.instance(),
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity
     ) {
         self.sessionsModel = sessionsModel
         logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
         self.notificationCenter = notificationCenter
+        self.applicationActivity = applicationActivity
         resetNotifications = SessionResetNotifications(notificationCenter: notificationCenter)
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
