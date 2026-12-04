@@ -24,13 +24,13 @@ public protocol AgentSharedState: AnyObject, Sendable {
 
     // MARK: - General state
 
-    /// Identification of the current session at the time of the creation of this state.
+    /// Identification of the current session, or an empty string when there is no session.
     var sessionId: String { get }
 
     /// Session metadata serialized as a Base64-encoded JSON string.
     ///
     /// The returned value can be used to transfer a session from one agent to another.
-    /// Returns `nil` if the metadata cannot be serialized.
+    /// Returns `nil` when there is no current session or if the metadata cannot be serialized.
     var sessionMetadata: String? { get }
 
     /// Agent version.
@@ -45,5 +45,19 @@ extension AgentSharedState {
     /// Default implementation returns `nil`; conformers may override to provide metadata.
     public var sessionMetadata: String? {
         nil
+    }
+}
+
+
+extension AgentSharedState {
+
+    /// The current session ID, or `nil` when there is no session.
+    ///
+    /// Reads ``sessionId`` once, so a session change between two reads cannot mix their values.
+    @_spi(SplunkInternal)
+    public var currentSessionId: String? {
+        let id = sessionId
+
+        return id.isEmpty ? nil : id
     }
 }
