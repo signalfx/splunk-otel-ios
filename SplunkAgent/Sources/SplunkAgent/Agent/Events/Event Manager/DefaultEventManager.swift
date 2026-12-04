@@ -175,9 +175,14 @@ class DefaultEventManager: AgentEventManager {
     /// Sends a Session Replay data chunk under the session that covers its start.
     ///
     /// The start is looked up at the chunk's millisecond precision, see ``sessionId(forReplayChunkStartingAt:)``.
+    /// The completion tells the module what to do with the chunk. `true` lets it delete the chunk: the processor
+    /// accepted it. `false` keeps it, and the module publishes it again at the next run. A chunk that no session
+    /// covers is not sent and is kept (see ``dropUserActivity(ofUncoveredChunk:)``); its completion is called
+    /// synchronously, inside the module's publish call.
     private func publishSessionReplay(data: Data, metadata: Metadata, completion: @escaping (Bool) -> Void) {
         guard let sessionId = sessionId(forReplayChunkStartingAt: metadata.startUnixMs)
         else {
+            dropUserActivity(ofUncoveredChunk: metadata)
             completion(false)
 
             return
@@ -230,6 +235,21 @@ class DefaultEventManager: AgentEventManager {
                 }
                 completion(processed)
             }
+        }
+    }
+
+    /// Drops the user activity of a Session Replay data chunk whose start no session covers.
+    ///
+    /// A session starts when it is created, so no session of this run can cover the chunk later, and the module
+    /// offers a kept chunk again only in a later run, whose collector does not hold this activity. The activity
+    /// strictly inside the chunk's bounds can be sent only with this chunk, so it would only wait in the collector
+    /// until the buffer cap drops it. Activity on a bound stays for the neighboring chunk, which shares that
+    /// millisecond.
+    private func dropUserActivity(ofUncoveredChunk metadata: Metadata) {
+        userActivityCollector.discardTimestamps(after: metadata.startUnixMs, before: metadata.endUnixMs)
+
+        logger.log(level: .debug, isPrivate: false) {
+            "No session covers this Session Replay chunk, so the agent does not send it, and the module keeps it."
         }
     }
 
