@@ -31,6 +31,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Calling `integrateWithBrowserRum(_:)` again on the same web view no longer removes and re-adds the bridge's message handler, so a session request from the page can no longer fail during the call. DEMRUM-6858
 * A session created during a background launch now ends after the background timeout (15 minutes by default). Previously, it could continue into a foreground visit hours later. #773
 * A launch that cannot read the stored sessions, for example before the first unlock after a restart, no longer writes over them. #778
+* Session Replay data that starts in a new session's first millisecond is now sent under that session. Previously, it could go to the previous session or to none. #778
 
 ## [2.6.0] - 2026-11-19
 
