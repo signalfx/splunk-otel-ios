@@ -15,7 +15,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import CiscoLogger
 import Foundation
 import ObjectiveC.runtime
 import OpenTelemetryApi
@@ -23,14 +22,6 @@ import OpenTelemetryApi
 private var associatedKeySpanResume: UInt8 = 0
 
 extension URLSessionTask {
-    @objc
-    open func splunkSwizzledSetState(state: URLSessionTask.State) {
-        defer {
-            splunkSwizzledSetState(state: state)
-        }
-        finalizeSpanIfCompleted(state: state)
-    }
-
     private func finalizeSpanIfCompleted(state: URLSessionTask.State) {
         if !isSupportedTask(task: self) {
             return
@@ -50,14 +41,6 @@ extension URLSessionTask {
         }
 
         finalizationCoordinator.finalize(task: self)
-    }
-
-    @objc
-    open func splunkSwizzledResume() {
-        defer {
-            splunkSwizzledResume()
-        }
-        startSpanOnResume()
     }
 
     private func startSpanOnResume() {
@@ -98,12 +81,12 @@ extension URLSessionTask {
         finalizationCoordinator.start(task: self)
     }
 
-    /// Call the base implementations directly.
+    /// Installs class-local hooks that call the previous implementations directly.
     ///
-    /// A subclass's saved implementation can call `super`,
-    /// and looking up the swizzled selector again on that subclass would recurse into it.
-    static func installBaseTaskHooks(setStateSelector: Selector, resumeSelector: Selector) {
-        if let method = class_getInstanceMethod(Self.self, setStateSelector) {
+    /// A call to `super` enters the ancestor's hook, which must call its own saved
+    /// implementation even when the receiver is a subclass.
+    static func installTaskHooks(on taskClass: AnyClass, setStateSelector: Selector, resumeSelector: Selector) {
+        if let method = class_getInstanceMethod(taskClass, setStateSelector) {
             let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector, Int) -> Void).self)
             let block: @convention(block) (URLSessionTask, Int) -> Void = { task, rawState in
                 if let state = Self.State(rawValue: rawState) {
@@ -111,16 +94,16 @@ extension URLSessionTask {
                 }
                 previous(task, setStateSelector, rawState)
             }
-            method_setImplementation(method, imp_implementationWithBlock(block))
+            class_replaceMethod(taskClass, setStateSelector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
         }
 
-        if let method = class_getInstanceMethod(Self.self, resumeSelector) {
+        if let method = class_getInstanceMethod(taskClass, resumeSelector) {
             let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector) -> Void).self)
             let block: @convention(block) (URLSessionTask) -> Void = { task in
                 task.startSpanOnResume()
                 previous(task, resumeSelector)
             }
-            method_setImplementation(method, imp_implementationWithBlock(block))
+            class_replaceMethod(taskClass, resumeSelector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
         }
     }
 }
@@ -128,45 +111,6 @@ extension URLSessionTask {
 /// Returns whether a URL session task state has stable terminal response information.
 func shouldFinalizeNetworkSpan(for state: URLSessionTask.State) -> Bool {
     state == .completed
-}
-
-/// Swizzles two methods on a given class.
-///
-/// - Parameters:
-///   - oneClass: The class containing the methods to swizzle.
-///   - original: The original method selector.
-///   - swizzled: The swizzled method selector.
-func swizzle(oneClass: AnyClass, original: Selector, swizzled: Selector) {
-    let originalMethod = class_getInstanceMethod(oneClass, original)
-    let swizzledMethod = class_getInstanceMethod(oneClass, swizzled)
-    if let originalMethod, let swizzledMethod {
-        let originalImplementation = method_getImplementation(originalMethod)
-        let originalTypeEncoding = method_getTypeEncoding(originalMethod)
-        let swizzledImplementation = method_getImplementation(swizzledMethod)
-        let swizzledTypeEncoding = method_getTypeEncoding(swizzledMethod)
-
-        // `class_getInstanceMethod` can return a method inherited from a superclass. Add
-        // class-local copies before exchanging implementations so swizzling one task subclass
-        // cannot replace the saved implementation used by a sibling subclass.
-        class_addMethod(oneClass, original, originalImplementation, originalTypeEncoding)
-        class_addMethod(oneClass, swizzled, swizzledImplementation, swizzledTypeEncoding)
-
-        if let classOriginalMethod = class_getInstanceMethod(oneClass, original),
-            let classSwizzledMethod = class_getInstanceMethod(oneClass, swizzled)
-        {
-            method_exchangeImplementations(classOriginalMethod, classSwizzledMethod)
-        }
-        else {
-            NetworkInstrumentationManager.shared.logger.log(level: .fault) {
-                "could not install class-local swizzle for \(NSStringFromSelector(original))"
-            }
-        }
-    }
-    else {
-        NetworkInstrumentationManager.shared.logger.log(level: .fault) {
-            "could not swizzle \(NSStringFromSelector(original))"
-        }
-    }
 }
 
 /// Discovers URLSession classes that need to be swizzled.
@@ -281,32 +225,18 @@ private func appendIfOverridesSetState(
 
 /// Performs method swizzling on URLSession classes.
 func swizzleUrlSession() {
-    // Swizzle descendants before their superclasses. This ensures each class copies the
-    // unswizzled inherited implementation into its local method entries before a superclass
-    // implementation is exchanged.
+    // Install descendant hooks first so an inherited implementation is captured
+    // before the superclass method is hooked.
     let classes = swizzledUrlSessionClasses()
         .sorted {
             classDepth($0) > classDepth($1)
         }
 
     let setStateSelector = NSSelectorFromString("setState:")
-    let resumeSelector = NSSelectorFromString("resume")
+    let resumeSelector = #selector(URLSessionTask.resume)
 
     for classToSwizzle in classes {
-        if classToSwizzle === URLSessionTask.self {
-            URLSessionTask.installBaseTaskHooks(setStateSelector: setStateSelector, resumeSelector: resumeSelector)
-            continue
-        }
-
-        swizzle(oneClass: classToSwizzle, original: setStateSelector, swizzled: #selector(URLSessionTask.splunkSwizzledSetState(state:)))
-
-        // Each class now owns its swizzled method entry, so classes that share a resume IMP
-        // still need an independent local hook.
-        guard class_getInstanceMethod(classToSwizzle, resumeSelector) != nil else {
-            continue
-        }
-
-        swizzle(oneClass: classToSwizzle, original: resumeSelector, swizzled: #selector(URLSessionTask.splunkSwizzledResume))
+        URLSessionTask.installTaskHooks(on: classToSwizzle, setStateSelector: setStateSelector, resumeSelector: resumeSelector)
     }
 }
 
