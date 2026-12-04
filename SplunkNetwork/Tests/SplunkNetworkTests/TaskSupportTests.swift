@@ -22,6 +22,13 @@ import XCTest
 
 final class TaskSupportTests: XCTestCase {
 
+    func testProxyProbeStillDiscoversBaseTaskLifecycleMethods() {
+        // A wrapper can forward to a URLSessionTask without belonging to its class hierarchy.
+        let discovered = swizzledUrlSessionClasses(probeTaskClass: NSObject.self)
+
+        XCTAssertEqual(discovered.filter { $0 === URLSessionTask.self }.count, 1)
+    }
+
     func testIsSupportedTask_DataTask() throws {
         let session = URLSession.shared
         let url = try XCTUnwrap(URL(string: "https://example.com"))

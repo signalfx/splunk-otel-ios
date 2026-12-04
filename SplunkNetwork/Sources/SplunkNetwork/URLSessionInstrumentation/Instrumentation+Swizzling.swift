@@ -31,7 +31,7 @@ extension URLSessionTask {
         finalizeSpanIfCompleted(state: state)
     }
 
-    fileprivate func finalizeSpanIfCompleted(state: URLSessionTask.State) {
+    private func finalizeSpanIfCompleted(state: URLSessionTask.State) {
         if !isSupportedTask(task: self) {
             return
         }
@@ -60,7 +60,7 @@ extension URLSessionTask {
         startSpanOnResume()
     }
 
-    fileprivate func startSpanOnResume() {
+    private func startSpanOnResume() {
         if !isSupportedTask(task: self) {
             return
         }
@@ -96,6 +96,32 @@ extension URLSessionTask {
         objc_setAssociatedObject(self, &associatedKeySpanResume, span, objc_AssociationPolicy.OBJC_ASSOCIATION_RETAIN)
         setSpanFinalizationCoordinator(finalizationCoordinator, for: self)
         finalizationCoordinator.start(task: self)
+    }
+
+    /// Call the base implementations directly.
+    ///
+    /// A subclass's saved implementation can call `super`,
+    /// and looking up the swizzled selector again on that subclass would recurse into it.
+    static func installBaseTaskHooks(setStateSelector: Selector, resumeSelector: Selector) {
+        if let method = class_getInstanceMethod(URLSessionTask.self, setStateSelector) {
+            let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector, Int) -> Void).self)
+            let block: @convention(block) (URLSessionTask, Int) -> Void = { task, rawState in
+                if let state = URLSessionTask.State(rawValue: rawState) {
+                    task.finalizeSpanIfCompleted(state: state)
+                }
+                previous(task, setStateSelector, rawState)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(block))
+        }
+
+        if let method = class_getInstanceMethod(URLSessionTask.self, resumeSelector) {
+            let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector) -> Void).self)
+            let block: @convention(block) (URLSessionTask) -> Void = { task in
+                task.startSpanOnResume()
+                previous(task, resumeSelector)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(block))
+        }
     }
 }
 
@@ -268,7 +294,7 @@ func swizzleUrlSession() {
 
     for classToSwizzle in classes {
         if classToSwizzle === URLSessionTask.self {
-            installBaseTaskHooks(setStateSelector: setStateSelector, resumeSelector: resumeSelector)
+            URLSessionTask.installBaseTaskHooks(setStateSelector: setStateSelector, resumeSelector: resumeSelector)
             continue
         }
 
@@ -281,32 +307,6 @@ func swizzleUrlSession() {
         }
 
         swizzle(oneClass: classToSwizzle, original: resumeSelector, swizzled: #selector(URLSessionTask.splunkSwizzledResume))
-    }
-}
-
-/// Call the base implementations directly.
-///
-/// A subclass's saved implementation can call `super`,
-/// and looking up the swizzled selector again on that subclass would recurse into it.
-private func installBaseTaskHooks(setStateSelector: Selector, resumeSelector: Selector) {
-    if let method = class_getInstanceMethod(URLSessionTask.self, setStateSelector) {
-        let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector, Int) -> Void).self)
-        let block: @convention(block) (URLSessionTask, Int) -> Void = { task, rawState in
-            if let state = URLSessionTask.State(rawValue: rawState) {
-                task.finalizeSpanIfCompleted(state: state)
-            }
-            previous(task, setStateSelector, rawState)
-        }
-        method_setImplementation(method, imp_implementationWithBlock(block))
-    }
-
-    if let method = class_getInstanceMethod(URLSessionTask.self, resumeSelector) {
-        let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector) -> Void).self)
-        let block: @convention(block) (URLSessionTask) -> Void = { task in
-            task.startSpanOnResume()
-            previous(task, resumeSelector)
-        }
-        method_setImplementation(method, imp_implementationWithBlock(block))
     }
 }
 
