@@ -34,7 +34,7 @@ protocol AgentSession: ActivityTracker {
 
     /// Whether the stored sessions were read when the session manager started.
     ///
-    /// When it is `false`, ``sessionId(for:)`` knows only the sessions of this run, so a `nil` result
+    /// When it is `false`, ``sessionId(for:)`` may know only the sessions of this run, so a `nil` result
     /// does not show that no earlier session covered the time.
     var didReadStoredSessions: Bool { get }
 
