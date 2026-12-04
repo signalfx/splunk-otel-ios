@@ -175,10 +175,14 @@ class DefaultEventManager: AgentEventManager {
     /// Sends a Session Replay data chunk under the session that covers its start.
     ///
     /// The start is looked up at the chunk's millisecond precision, see ``sessionId(forReplayChunkStartingAt:)``.
+    /// The completion tells the module what to do with the chunk. `true` lets it delete the chunk: the processor
+    /// accepted the chunk, or no session covers it (see ``skipUncoveredSessionReplay(metadata:completion:)``).
+    /// `false` keeps it, and the module publishes it again at the next run. For a chunk that no session covers,
+    /// the completion is called synchronously, inside the module's publish call.
     private func publishSessionReplay(data: Data, metadata: Metadata, completion: @escaping (Bool) -> Void) {
         guard let sessionId = sessionId(forReplayChunkStartingAt: metadata.startUnixMs)
         else {
-            completion(false)
+            skipUncoveredSessionReplay(metadata: metadata, completion: completion)
 
             return
         }
@@ -231,6 +235,37 @@ class DefaultEventManager: AgentEventManager {
                 completion(processed)
             }
         }
+    }
+
+    /// Skips sending a Session Replay data chunk whose start no session covers.
+    ///
+    /// A new session starts at the time it is created, and a stored session's start never changes, so no
+    /// later session can cover the chunk: the module may delete it. Two conditions: the device clock is not
+    /// set back to before the chunk, and the maximum session length, which sets each session's window and is
+    /// not stored with the sessions (4 hours today), does not grow at a later run.
+    ///
+    /// This holds only when the stored sessions were read at start. Otherwise an earlier session may still
+    /// cover the chunk, so the module keeps it in this run. A later run decides with the sessions it reads
+    /// then. This run does not write over the earlier sessions it could not read (see ``SessionsModel``), so
+    /// that later run still finds them.
+    private func skipUncoveredSessionReplay(metadata: Metadata, completion: @escaping (Bool) -> Void) {
+        // The user activity inside the chunk's bounds can be sent only with this chunk. A kept chunk is offered
+        // again only in a later run, whose collector does not hold this activity. Activity on a bound stays for
+        // the neighboring chunk, which shares that millisecond.
+        userActivityCollector.discardTimestamps(after: metadata.startUnixMs, before: metadata.endUnixMs)
+
+        let canDelete = agent.currentSession.didReadStoredSessions
+
+        let message =
+            canDelete
+            ? "No session covers this Session Replay chunk, so the agent asks the module to delete it."
+            : "No session covers this Session Replay chunk, but the stored sessions were not read at launch, so the module keeps it."
+
+        logger.log(level: .debug, isPrivate: false) {
+            message
+        }
+
+        completion(canDelete)
     }
 
     #if canImport(SplunkCrashReports)
