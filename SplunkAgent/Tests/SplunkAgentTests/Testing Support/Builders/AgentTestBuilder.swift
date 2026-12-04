@@ -31,9 +31,16 @@ final class AgentTestBuilder {
         return try build(with: configuration)
     }
 
+    /// Builds an agent for tests and activates its session.
+    ///
+    /// The default session sees an active app, whatever the state of the test host, so on the main
+    /// thread it exists when this method returns.
     static func build(
         with configuration: AgentConfiguration,
-        session: AgentSession = DefaultSession(),
+        session: AgentSession = DefaultSession(
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
+        ),
         user: AgentUser = DefaultUser(),
         sessionSampler: AgentSessionSampler = SamplerFactory.alwaysOnSampler()
     ) throws -> SplunkRum {
@@ -62,6 +69,7 @@ final class AgentTestBuilder {
 
         // Links the current session with the agent
         (agent.currentSession as? DefaultSession)?.owner = agent
+        (agent.currentSession as? DefaultSession)?.activate()
 
         // Each agent adds a log processor to the shared log pool, and every processor prints every
         // line, so test agents that outlive their tests would multiply the log output of later tests

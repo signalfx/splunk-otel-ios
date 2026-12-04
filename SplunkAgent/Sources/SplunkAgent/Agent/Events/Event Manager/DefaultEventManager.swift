@@ -351,7 +351,8 @@ extension DefaultEventManager {
     /// - Returns: The covering session's identifier, or `nil` when no session covers the millisecond.
     private func sessionId(forReplayChunkStartingAt startUnixMs: Int) -> String? {
         let millisecondStart = Date(timeIntervalSince1970: Double(startUnixMs) / 1_000)
-        let millisecondEnd = Date(timeIntervalSince1970: (Double(startUnixMs) + 1) / 1_000)
+        // The lookup counts a session's start and end as covered, so the millisecond ends at its last instant.
+        let millisecondEnd = Date(timeIntervalSince1970: ((Double(startUnixMs) + 1) / 1_000).nextDown)
 
         return agent.session.sessionId(for: millisecondEnd) ?? agent.session.sessionId(for: millisecondStart)
     }

@@ -21,11 +21,11 @@ extension SplunkRum {
 
     /// Identification of recorded session.
     ///
-    /// When the agent is initialized, there is always some session ID.
-    /// - Returns: The current session ID as a 'String'.
+    /// Returns `nil` while the agent has no current session.
+    /// - Returns: The current session ID, or `nil` when there is no session.
     /// - Note: This function is deprecated and will be removed in a later version.
-    @available(*, deprecated, message: "This function will be removed in a later version. Use the new `SplunkRum.shared.session.state.id` API instead.")
-    public static func getSessionId() -> String {
+    @available(*, deprecated, message: "This function will be removed in a later version. Use `SplunkRum.shared.session.state.id` instead.")
+    public static func getSessionId() -> String? {
         shared.session.state.id
     }
 

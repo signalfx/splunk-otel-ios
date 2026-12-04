@@ -18,24 +18,31 @@ limitations under the License.
 import Foundation
 
 /// This struct implements a non operational variant of the AgentSession.
+///
+/// Used before installation, on unsupported platforms, and after the agent samples itself out;
+/// every accessor reports no session.
 struct NoOpSession: AgentSession {
-    let currentSessionItem = SessionItem(id: "no-op", start: Date())
+    let currentSessionItem: SessionItem? = nil
     let didReadStoredSessions = false
 
-    var currentSessionId: String {
-        currentSessionItem.id
+    var currentSessionId: String? {
+        nil
     }
 
     func sessionId(for _: Date) -> String? {
-        currentSessionItem.id
+        nil
     }
 
-    var currentSessionStart: Date {
-        currentSessionItem.start
+    var currentSessionStart: Date? {
+        nil
     }
 
-    var currentSessionLastActivity: Date {
-        currentSessionItem.start
+    var currentSessionLastActivity: Date? {
+        nil
+    }
+
+    var currentSessionSnapshot: SessionSnapshot? {
+        nil
     }
 
     func trackActivity(at _: Date) {}
