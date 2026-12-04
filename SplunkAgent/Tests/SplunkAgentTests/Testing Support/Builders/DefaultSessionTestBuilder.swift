@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import Foundation
 import SplunkCommon
 
 @testable import SplunkAgent
@@ -46,6 +47,30 @@ final class DefaultSessionTestBuilder {
         if startsRefreshing {
             session.startRefreshing()
         }
+
+        return session
+    }
+
+    /// Builds a session that observes lifecycle notifications on `notificationCenter` and reads the
+    /// application state from `applicationActivity`.
+    ///
+    /// The session starts refreshing, as `SplunkRum.install` makes it do, and its refresh timer is then
+    /// suspended, so the session changes only through the notifications a test posts.
+    static func build(
+        named: String,
+        notificationCenter: NotificationCenter,
+        applicationActivity: @escaping () -> ApplicationActivity
+    ) -> DefaultSession {
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
+        let sessionModel = SessionsModel(storage: storage)
+
+        let session = DefaultSession(
+            sessionsModel: sessionModel,
+            notificationCenter: notificationCenter,
+            applicationActivity: applicationActivity
+        )
+        session.startRefreshing()
+        session.refreshJob?.suspend()
 
         return session
     }
