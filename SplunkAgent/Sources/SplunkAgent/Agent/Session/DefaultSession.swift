@@ -19,14 +19,13 @@ internal import CiscoLogger
 import Foundation
 internal import SplunkCommon
 
-
 /// The object implements the management of the current session.
 class DefaultSession: AgentSession {
 
     // MARK: - Private
 
     /// Serializes external access to stored data.
-    private let accessQueue: DispatchQueue
+    let accessQueue: DispatchQueue
 
     var refreshJob: RepeatingJob?
 
@@ -35,7 +34,26 @@ class DefaultSession: AgentSession {
 
     private var lastActivity: Date?
 
+    /// When the application last entered the background, until the foreground entry that follows.
+    ///
+    /// Guarded by the access queue.
     var enterBackground: Date?
+
+    /// The session whose rotation has claimed the will-reset notification and not yet finished.
+    ///
+    /// Guarded by the access queue. Other callers that rotate the same session see it and do nothing,
+    /// so the will-reset notification is posted once for each closing session.
+    var willResetSessionId: String?
+
+    /// Whether the session is refreshed and can rotate; see ``startRefreshing()``.
+    ///
+    /// Guarded by the access queue.
+    var isRefreshing = false
+
+    /// Whether a foreground entry came before ``startRefreshing()``, which then handles it.
+    ///
+    /// Guarded by the access queue.
+    var hasDeferredForegroundEntry = false
 
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
@@ -43,7 +61,8 @@ class DefaultSession: AgentSession {
     /// ids. Bounded by ``maxHeldSessionStarts``. Accessed only on `accessQueue`.
     var pendingSessionStarts: [PendingSessionStart] = []
 
-    let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
+    let logger: DefaultLogAgent
+    let resetNotifications = SessionResetNotifications()
 
 
     // MARK: - Test support
@@ -56,6 +75,11 @@ class DefaultSession: AgentSession {
 
     /// The agent instance to which the session belongs.
     unowned var owner: SplunkRum?
+
+    /// The tolerance of the refresh job's timer (defined in seconds).
+    ///
+    /// A constant, so a session lookup can allow for it before the refresh job exists.
+    static let refreshTolerance: TimeInterval = 0.1
 
     /// Defines the minimum session refresh interval (defined in seconds).
     ///
@@ -141,7 +165,8 @@ class DefaultSession: AgentSession {
         }
     }
 
-    /// Holds the start event of the initial session until the session produces telemetry.
+    /// Holds the start event of the initial session until the session produces telemetry, and its
+    /// did-reset notification until ``releaseInitialSessionNotification()``.
     ///
     /// A session without telemetry then contains no events at all, instead of a lone
     /// zero-duration session start event. Sessions created by ``rotateSession(previousSessionId:)``
@@ -151,14 +176,28 @@ class DefaultSession: AgentSession {
 
         accessQueue.sync {
             holdSessionStart(PendingSessionStart(session: currentSession, previousSessionId: nil, screenName: screenName))
+            resetNotifications.hold(.init(sessionId: currentSession.id, previousSessionId: nil))
         }
     }
 
 
     // MARK: - Initialization
 
-    required init(sessionsModel: SessionsModel = SessionsModel()) {
+    /// Creates the session management with its first session.
+    ///
+    /// The session observes the application lifecycle from here on, but it is not refreshed, and so
+    /// not rotated, until ``startRefreshing()``.
+    ///
+    /// - Parameters:
+    ///   - sessionsModel: The storage of the sessions.
+    ///   - logPoolName: The log pool that the session's logger writes to. A test gives a pool of its own,
+    ///     so that other tests cannot change or silence the pool it reads.
+    required init(
+        sessionsModel: SessionsModel = SessionsModel(),
+        logPoolName: String = PackageIdentifier.instance()
+    ) {
         self.sessionsModel = sessionsModel
+        logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
         accessQueue = DispatchQueue(label: queueName)
@@ -166,22 +205,8 @@ class DefaultSession: AgentSession {
         // Initiates session resuming process
         _ = currentSessionId
 
-        // Starts observing for application lifecycle
+        // Starts observing for application lifecycle, so a background entry during installation is not missed
         hookToAppLifecycle()
-
-        // Start a perpetual check of the session state
-        refreshJob = RepeatingJob(
-            interval: sessionRefreshInterval,
-            block: { [weak self] in
-                // We constantly check the situation.
-                // If the current state requires it, we create a new session.
-                self?.refreshSession()
-            }
-        )
-        .resume()
-
-        // Set up the session immediately
-        refreshSession()
     }
 
     deinit {
@@ -214,7 +239,7 @@ class DefaultSession: AgentSession {
         // Verify that the session falls within the limits
         // defined by the configurations
         if let session,
-            session.start + maxSessionLength + sessionRefreshInterval + (refreshJob?.tolerance ?? 0.0) > timestamp
+            session.start + maxSessionLength + sessionRefreshInterval + Self.refreshTolerance > timestamp
         {
             return session
         }
@@ -260,83 +285,6 @@ class DefaultSession: AgentSession {
         return newSession
     }
 
-    func refreshSession() {
-        // Exceeding the limit for running in the background
-        if isInBackgroundTooLong() {
-            logger.log(level: .info) {
-                "Current session length exceeded the length limit for running in background."
-            }
-
-            enterBackground = nil
-
-            // No "previous session id" is linked, as the old "background" session
-            // does not transition to the new session smoothly.
-            rotateSession()
-
-            return
-        }
-
-        // Exceeding the limit for the length of one session
-        if isSessionTooLong() {
-            logger.log(level: .info) {
-                "Current session length exceeded the length limit."
-            }
-
-            // The old session transitions to the new session smoothly,
-            // so it is linked as the previous session.
-            rotateSession(previousSessionId: currentSessionId)
-
-            return
-        }
-    }
-
-    /// Closes the current session and starts a new one.
-    ///
-    /// The new session holds its start event until it produces telemetry. A start event still held
-    /// for the closed session is kept, as telemetry of that session can still be
-    /// buffered, in flight or still running. It is dropped once newer sessions push it out of the held starts.
-    ///
-    /// - Parameter previousSessionId: A session id of the previous session, if the old session
-    ///   "transitions smoothly" into the new session.
-    func rotateSession(previousSessionId: String? = nil) {
-        // We will announce our intention to close the session
-        NotificationCenter.default.post(
-            name: Self.sessionWillResetNotification,
-            object: currentSessionId
-        )
-
-        // Performs the closing of the existing session and creates a fresh new one
-        closeSession()
-        currentSession = createSession()
-
-        let screenName = screenNameForSessionStart()
-
-        // Reset in-memory last-activity for the new session
-        accessQueue.sync {
-            lastActivity = nil
-
-            // The replaced session's start stays held, as its late telemetry can still release it
-            holdSessionStart(
-                PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
-            )
-        }
-
-        // Save changes into cache
-        sessionsModel.sync()
-
-        // If we are rotating a session while in the background,
-        // refresh the `enterBackground` timestamp as well
-        if enterBackground != nil {
-            enterBackground = Date()
-        }
-
-        // We will announce that the session closing is done
-        NotificationCenter.default.post(
-            name: Self.sessionDidResetNotification,
-            object: currentSessionId
-        )
-    }
-
     func createSession() -> SessionItem {
         let newSession = SessionItem(
             id: String.uniqueHexIdentifier(ofLength: 32),
@@ -372,29 +320,46 @@ class DefaultSession: AgentSession {
         }
     }
 
-    func endSession() {
+    /// Closes the current session, makes a new one current and holds its start event.
+    ///
+    /// Callers must hold the access queue, and must not post notifications in it. The session list is not
+    /// written to storage here: callers call ``saveSessions()`` after they leave the access queue.
+    ///
+    /// - Parameters:
+    ///   - previousSessionId: The new session's `session.previous_id`, if it has one.
+    ///   - screenName: The screen name for the new session's start event.
+    ///
+    /// - Returns: The new current session.
+    func replaceCurrentSessionLocked(previousSessionId: String?, screenName: String?) -> SessionItem {
+        // Performs the closing of the existing session and creates a fresh new one
         closeSession()
+        currentSession = createSession()
 
-        // Save changes into cache
+        // Reset in-memory last-activity for the new session
+        lastActivity = nil
+
+        // The replaced session's start stays held, as its late telemetry can still release it
+        holdSessionStart(
+            PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
+        )
+
+        return currentSession
+    }
+
+    /// Writes the session list to storage.
+    ///
+    /// Call it outside the access queue: `UserDefaults` posts `didChangeNotification` on the writing thread
+    /// before the write returns, and an observer of it can look up a session, which takes the access queue.
+    func saveSessions() {
         sessionsModel.sync()
     }
 
+    func endSession() {
+        closeSession()
+        // Nothing is posted at termination, so a held did-reset of the initial session is dropped
+        resetNotifications.dropHeld()
 
-    // MARK: - Length checks
-
-    private func isSessionTooLong() -> Bool {
-        let sessionLength = Date().timeIntervalSince(currentSession.start)
-        return sessionLength > maxSessionLength
-    }
-
-    private func isInBackgroundTooLong() -> Bool {
-        guard
-            let enterBackground
-        else {
-            return false
-        }
-
-        let timeInBackground = Date().timeIntervalSince(enterBackground)
-        return timeInBackground > sessionTimeout
+        // Save changes into cache
+        sessionsModel.sync()
     }
 }

@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+* `Session.previousSessionIdUserInfoKey`, the `userInfo` key for the previous session ID in `Session.sessionDidResetNotification`. #775
+
 ### Changed
 
 * Calling `integrateWithBrowserRum(_:)` again on an instrumented web view now gives the open page the current session. The SDK does not change the web view's user scripts. DEMRUM-6858
@@ -17,6 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * A span is dropped if the `spanInterceptor` changes or removes its `session.id`, or adds, changes or removes its `session.previous_id`; with debug logging on, the agent logs how many spans each export batch dropped for this. Such a span releases no held `session.start`. A global attribute named `session.id` or `session.previous_id` is ignored on every span, so it cannot give a span a session when the agent has none (breaking change). DEMRUM-7201
 * A custom event or error takes the session that is current when it is published, not the session found for its timestamp. After the device clock is set back, it is no longer attributed to an ended session. Session Replay data and crash reports still use the session found for their timestamp. DEMRUM-7201
 * `session.id` and `session.previous_id` are set only by the agent on custom events, errors, workflow spans and screen spans. A value passed in the attributes of `trackCustomEvent`, `trackError`, `trackException` or `track(screen:attributes:)`, returned in the attributes of a `NavigationEventProcessor` event, or set on the span that `trackWorkflow` returns, is ignored. The span that `trackWorkflow` returns is no longer an OpenTelemetry SDK span type: casting it with `as?` to one such as `ReadableSpan` returns `nil`, and `as!` crashes (breaking change). DEMRUM-7201
+* `Session.sessionDidResetNotification` is now also posted for the first session of each process, once `SplunkRum.install` has set `SplunkRum.shared`, and always on the main thread (breaking change). Previously, it was posted only when a session rotated, on the rotating thread. #775
+* After a rotation at the maximum session length, the did-reset notification's `userInfo` carries the previous session ID; other did-reset notifications have no `userInfo`. #775
 
 ### Fixed
 

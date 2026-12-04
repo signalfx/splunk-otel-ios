@@ -47,6 +47,13 @@ class RepeatingJob: AgentRepeatingJob {
         executionBlock = block
     }
 
+    /// Creates a job whose timer fires within the given tolerance after each interval.
+    convenience init(named name: String? = nil, interval: TimeInterval, tolerance: TimeInterval, block: @escaping () -> Void) {
+        self.init(named: name, interval: interval, block: block)
+
+        self.tolerance = tolerance
+    }
+
     deinit {
         invalidateTimer()
     }

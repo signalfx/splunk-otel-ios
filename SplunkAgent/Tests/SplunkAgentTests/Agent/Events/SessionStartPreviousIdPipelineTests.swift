@@ -74,45 +74,52 @@ final class SessionStartPreviousIdPipelineTests: XCTestCase {
         // The agent and the trace processor register their providers globally.
         restoreOpenTelemetryGlobalsAtTeardown()
 
-        let configuration = try ConfigurationTestBuilder.buildDefault()
+        // Without an endpoint, the event manager's exporter creates no background `URLSession`
+        let configuration = ConfigurationTestBuilder.buildDefaultWithoutEndpoint()
         let session = DefaultSession(
             sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
         )
         let agent = try AgentTestBuilder.build(with: configuration, session: session)
+
+        // Both pipelines register as the global one. Instrumentation that other tests left running would
+        // then end spans in them, with this session's ID, and release the held start. So the globals are put back.
+        let globals = OpenTelemetryGlobals()
         let eventManager = try MockEventManager(with: configuration, agent: agent)
         agent.eventManager = eventManager
         stopAtTeardown(agent)
-        let firstSessionId = session.currentSessionId
+
+        // The pipeline `DefaultEventManager` builds, with a recorder in place of the background exporter.
+        let exporter = RecordingTraceExporter()
+        let traceProcessor = makeAgentTraceProcessor(exporter: exporter, runtimeAttributes: agent.runtimeAttributes, session: session)
+        globals.restore()
+
+        // The handler is in place before the start is held, so no release of it can be missed. The session
+        // holds only the start of the rotated session, so the handler receives that one start.
+        let released = expectation(description: "held session.start released")
+        eventManager.sentEventHandler = { event in
+            if event.name == "session.start" {
+                released.fulfill()
+            }
+        }
 
         // The linked session starts on one screen; its first telemetry comes from another.
+        let firstSessionId = session.currentSessionId
         agent.runtimeAttributes.updateScreenName("StartScreen")
         session.rotateSession(previousSessionId: firstSessionId)
         let rotatedSessionId = session.currentSessionId
         agent.runtimeAttributes.updateScreenName("LaterScreen")
 
-        // The pipeline `DefaultEventManager` builds, with a recorder in place of the background exporter.
-        let exporter = RecordingTraceExporter()
-        let traceProcessor = makeAgentTraceProcessor(exporter: exporter, runtimeAttributes: agent.runtimeAttributes, session: session)
-
-        // The released start is converted to a span off the session's queue, as the agent does.
-        let emitted = expectation(description: "released session.start converted to a span")
-        eventManager.sentEventHandler = { event in
-            guard event.name == "session.start", event.sessionId == rotatedSessionId else {
-                return
-            }
-
-            DispatchQueue.global(qos: .utility)
-                .async {
-                    self.emit(event, on: traceProcessor)
-                    emitted.fulfill()
-                }
-        }
-
         let tracer = traceProcessor.tracerProvider.get(instrumentationName: "session-start-previous-id-pipeline-tests")
         tracer.spanBuilder(spanName: "first-telemetry").startSpan().end()
         flush(traceProcessor)
+        wait(for: [released], timeout: 10)
 
-        wait(for: [emitted], timeout: 10)
+        // The released start is converted to a span off the session's queue, as the agent does.
+        let releasedStarts = eventManager.sentEvents.filter { $0.name == "session.start" }
+        let event = try XCTUnwrap(releasedStarts.first, "The held session.start was not released.")
+        XCTAssertEqual(releasedStarts.count, 1)
+        XCTAssertEqual(event.sessionId, rotatedSessionId)
+        emit(event, on: traceProcessor)
         flush(traceProcessor)
 
         let starts = exporter.spans.filter { $0.name == "session.start" }
