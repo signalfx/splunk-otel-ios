@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import Combine
 import Foundation
 
 #if os(iOS) || os(tvOS) || os(visionOS)
@@ -139,8 +140,12 @@ extension DefaultSession {
 
     /// Rotates a session that stayed in the background for too long, at a foreground entry or an activation.
     ///
+    /// An installation's state check that still waits for the state is decided first, as a background
+    /// launch: the main thread has not run since the installation, so the app was in the background.
     /// Before ``startRefreshing()`` the entry is only recorded, and that method handles it.
     private func returnFromBackground() {
+        settleLaunchCheck(inBackground: true)
+
         guard !deferForegroundEntry() else {
             return
         }
@@ -185,6 +190,85 @@ extension DefaultSession {
         accessQueue.sync {
             enterBackground = nil
         }
+    }
+
+
+    // MARK: - Installation in the background
+
+    /// Starts the background timeout of the session created at installation if the app is in the background.
+    ///
+    /// `SplunkRum.install(with:)` calls it once, after it has linked the session to the agent and set
+    /// `SplunkRum.shared`, so a refresh that a mark leads to finds the installed agent and its configuration.
+    ///
+    /// In a scene app, SwiftUI included, UIKit posts no `didEnterBackgroundNotification` for a launch into
+    /// the background, so the timeout counts from the start of the session. An app without scenes gets a
+    /// background entry after such a launch, and its notification marks the session again.
+    ///
+    /// The state is known only on the main thread, once the application object exists. When it is unknown
+    /// here, as in a SwiftUI `App.init`, which runs before that object exists, or off the main thread, it is
+    /// read again on the main thread: at `didFinishLaunchingNotification` and on the main queue. The first of
+    /// these reads that knows the state decides; the other does nothing. A foreground entry or an activation
+    /// before then decides instead, as a background launch.
+    ///
+    /// In scene and SwiftUI apps the state is `.background` during a foreground launch too; the foreground
+    /// entry or the activation that follows clears the mark.
+    func startTimeoutIfInstalledInBackground() {
+        #if os(iOS) || os(tvOS) || os(visionOS)
+            switch applicationActivity() {
+            case .background:
+                markInBackground()
+
+            case .unknown:
+                setLaunchCheckPending(true)
+
+                // After an installation in `App.init`, UIKit posts the notification; after an installation
+                // off the main thread once the launch has ended, only the main queue runs. A read on the
+                // main queue before the application object exists is still unknown and is skipped.
+                let launchEnded = notificationCenter.publisher(for: UIApplication.didFinishLaunchingNotification)
+                    .map { _ in () }
+                let mainQueueTurn = Just(()).receive(on: DispatchQueue.main)
+
+                launchObservation = launchEnded.merge(with: mainQueueTurn)
+                    .compactMap { [weak self] _ in self?.applicationActivity() }
+                    .first { $0 != .unknown }
+                    .sink { [weak self] activity in
+                        self?.settleLaunchCheck(inBackground: activity == .background)
+                    }
+
+            case .active,
+                .inactive:
+                break
+            }
+        #endif
+    }
+
+    /// Marks the session as being in the background since it started, unless a background entry has marked it.
+    ///
+    /// A read that confirms a background launch can run long after the launch, so the mark is the start of
+    /// the session, not the time of the read. Runs on the main thread: the state reads `.background` only
+    /// there, and the second read and the lifecycle notifications are delivered there.
+    private func markInBackground() {
+        accessQueue.sync {
+            guard enterBackground == nil else {
+                return
+            }
+
+            enterBackground = currentSession.start
+        }
+    }
+
+    /// Ends a pending state check of the installation, and marks the session if the app is in the background.
+    ///
+    /// The read on the main thread and a foreground entry or an activation can all call it; only the first
+    /// call after the check started has an effect.
+    private func settleLaunchCheck(inBackground: Bool) {
+        let wasPending = setLaunchCheckPending(false)
+
+        guard wasPending, inBackground else {
+            return
+        }
+
+        markInBackground()
     }
 
 

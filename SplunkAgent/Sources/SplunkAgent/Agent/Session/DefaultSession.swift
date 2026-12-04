@@ -16,6 +16,7 @@ limitations under the License.
 */
 
 internal import CiscoLogger
+import Combine
 import Foundation
 internal import SplunkCommon
 
@@ -54,6 +55,14 @@ class DefaultSession: AgentSession {
     ///
     /// Guarded by the access queue.
     var hasDeferredForegroundEntry = false
+
+    /// Reads the application state again on the main thread if it was unknown at installation.
+    ///
+    /// Set once, by ``startTimeoutIfInstalledInBackground()``.
+    var launchObservation: AnyCancellable?
+
+    /// Whether the installation's state check still waits for a known state, accessed only on `accessQueue`.
+    private var isLaunchCheckPending = false
 
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
@@ -163,6 +172,20 @@ class DefaultSession: AgentSession {
         accessQueue.sync {
             holdSessionStart(PendingSessionStart(session: currentSession, previousSessionId: nil, screenName: screenName))
             resetNotifications.hold(.init(sessionId: currentSession.id, previousSessionId: nil))
+        }
+    }
+
+
+    // MARK: - Installation state check
+
+    /// Sets whether the installation's state check waits for a known state, and returns the previous value.
+    @discardableResult
+    func setLaunchCheckPending(_ isPending: Bool) -> Bool {
+        accessQueue.sync {
+            let wasPending = isLaunchCheckPending
+            isLaunchCheckPending = isPending
+
+            return wasPending
         }
     }
 
