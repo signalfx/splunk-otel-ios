@@ -91,7 +91,18 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.applicationWillEnterForeground()
+                self?.returnFromBackground()
+            }
+
+            // The application is active. The foreground entry before it has usually cleared the
+            // background mark already; this also clears a mark set during a launch whose foreground
+            // entry was not observed.
+            _ = notificationCenter.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.returnFromBackground()
             }
 
             // The application is being terminated
@@ -126,10 +137,10 @@ extension DefaultSession {
         }
     }
 
-    /// Rotates a session that stayed in the background for too long.
+    /// Rotates a session that stayed in the background for too long, at a foreground entry or an activation.
     ///
     /// Before ``startRefreshing()`` the entry is only recorded, and that method handles it.
-    func applicationWillEnterForeground() {
+    private func returnFromBackground() {
         guard !deferForegroundEntry() else {
             return
         }
@@ -137,7 +148,7 @@ extension DefaultSession {
         handleForegroundEntry()
     }
 
-    /// Records a foreground entry that comes before ``startRefreshing()``.
+    /// Records a foreground entry or an activation that comes before ``startRefreshing()``.
     ///
     /// A background stay within the timeout ends here, so the time until ``startRefreshing()`` does not
     /// count toward the timeout. A stay past the timeout stays marked for ``startRefreshing()``.
