@@ -284,13 +284,7 @@ class DefaultSession: AgentSession {
             previousSession.closed = true
 
             // Updates corresponding item in `SessionsModel`
-            let previousSessionIndex = sessionsModel.sessions.firstIndex { item in
-                item.id == previousSession.id
-            }
-
-            if let previousSessionIndex {
-                sessionsModel.sessions[previousSessionIndex] = previousSession
-            }
+            sessionsModel.update(previousSession)
 
             let previousSessionId = previousSession.id
 
@@ -313,7 +307,7 @@ class DefaultSession: AgentSession {
         )
 
         // Adds new session item into `SessionsModel`
-        sessionsModel.sessions.append(newSession)
+        sessionsModel.append(newSession)
 
         logger.log(level: .info) {
             "New session with id \(newSession.id) has been created."
@@ -328,13 +322,7 @@ class DefaultSession: AgentSession {
         let currentSessionId = currentSession.id
 
         // Updates corresponding item in `SessionsModel`
-        let currentSessionIndex = sessionsModel.sessions.firstIndex { item in
-            item.id == currentSessionId
-        }
-
-        if let currentSessionIndex {
-            sessionsModel.sessions[currentSessionIndex] = currentSession
-        }
+        sessionsModel.update(currentSession)
 
         logger.log(level: .info) {
             "Current session (id \(currentSessionId)) has been closed."
