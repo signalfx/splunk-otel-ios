@@ -305,6 +305,7 @@ public class SplunkRum: ObservableObject {
         // notifications and refreshes wait until `install` has set `SplunkRum.shared`.
         // Creation holds each session's start until the session produces telemetry.
         (currentSession as? DefaultSession)?.activate(waitsForInstall: true)
+        (currentSession as? DefaultSession)?.logStoredSessionsReadFailure()
 
         // Store module configurations for later use in module customization
         self.moduleConfigurations = moduleConfigurations

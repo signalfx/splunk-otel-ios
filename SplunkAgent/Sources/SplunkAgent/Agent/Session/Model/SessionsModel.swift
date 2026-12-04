@@ -15,9 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-internal import CiscoLogger
 import Foundation
-internal import SplunkCommon
 
 #if os(iOS) || os(tvOS) || os(visionOS)
     import UIKit
@@ -45,7 +43,6 @@ class SessionsModel {
 
     var storage: KeyValueStorage
     let storageKey: String
-    private let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
 
     /// Guards the session list, the held-write state and the write state.
     private let lock = NSLock()
@@ -90,6 +87,11 @@ class SessionsModel {
     /// existed; they are merged in later, if the list can be read later in this run.
     let didReadStoredSessions: Bool
 
+    /// The error that made reading the stored sessions fail, or `nil`.
+    ///
+    /// The agent logs it once after activation, when its log processor exists; ``takeReadFailure()`` clears it.
+    private(set) var readFailure: Error?
+
 
     // MARK: - Initialization
 
@@ -128,10 +130,7 @@ class SessionsModel {
             // The stored value is there but never decodes, so the next save replaces it
             storedSessions = []
             didReadStoredSessions = false
-
-            logger.log(level: .error) {
-                "Could not decode stored sessions, so session history starts empty: \(error)"
-            }
+            readFailure = error
         }
     }
 
@@ -192,6 +191,13 @@ extension SessionsModel {
         lock.withLock {
             purgeLocked()
         }
+    }
+
+    /// Returns ``readFailure`` and clears it, so the error is reported only once.
+    func takeReadFailure() -> Error? {
+        defer { readFailure = nil }
+
+        return readFailure
     }
 }
 

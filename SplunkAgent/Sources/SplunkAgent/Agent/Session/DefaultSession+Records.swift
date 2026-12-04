@@ -54,4 +54,29 @@ extension DefaultSession {
         sessionsModel.update(session)
         sessionsModel.sync()
     }
+
+
+    // MARK: - Stored sessions read failure
+
+    /// Logs the error that made reading the stored sessions fail, once.
+    ///
+    /// The agent calls this right after activation, when its log processor exists.
+    ///
+    /// - Returns: The logged message, or `nil` when there is no error or it was logged already.
+    @discardableResult
+    func logStoredSessionsReadFailure() -> String? {
+        guard let error = synchronized({ sessionsModel.takeReadFailure() }) else {
+            return nil
+        }
+
+        let message = {
+            "Could not decode stored sessions, so session history starts empty: \(error)"
+        }
+
+        logger.log(level: .error) {
+            message()
+        }
+
+        return message()
+    }
 }
