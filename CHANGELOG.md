@@ -23,6 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `session.id` and `session.previous_id` are set only by the agent on custom events, errors, workflow spans and screen spans. A value passed in the attributes of `trackCustomEvent`, `trackError`, `trackException` or `track(screen:attributes:)`, returned in the attributes of a `NavigationEventProcessor` event, or set on the span that `trackWorkflow` returns, is ignored. The span that `trackWorkflow` returns is no longer an OpenTelemetry SDK span type: casting it with `as?` to one such as `ReadableSpan` returns `nil`, and `as!` crashes (breaking change). DEMRUM-7201
 * `Session.sessionDidResetNotification` is now also posted for the first session of each process, once `SplunkRum.install` has set `SplunkRum.shared`, and always on the main thread (breaking change). Previously, it was posted only when a session rotated, on the rotating thread. #775
 * After a rotation at the maximum session length, the did-reset notification's `userInfo` carries the previous session ID; other did-reset notifications have no `userInfo`. #775
+* The session ID is now optional because the agent can have no session (breaking change). `SessionState.id` is `String?`, and `SessionState.start` and `lastActivity` are `Int64?`. In Objective-C, `SPLKSessionState.sessionID` is `nullable`, and `start` and `lastActivity` return 0 when there is no session. `SplunkRum.getSessionId()` returns `String?`. Each optional value is `nil` before installation and when the agent is sampled out; in these two cases earlier versions returned the text `no-op` as the session ID. `Session.metadata` also returns `nil` in these states. Check the value before you use it, for example `if let sessionId = SplunkRum.shared.session.state.id { ... }`. Warning: in Objective-C, a `nil` session ID in a collection literal such as `@{@"rumSessionId": state.sessionID}` raises `NSInvalidArgumentException`; check it first, for example `NSString *sessionID = state.sessionID; if (sessionID != nil) { ... }`. #771
+* `Session.sessionId(for:)` returns `nil` for timestamps after a session's recorded end. The session current at termination still covers later timestamps until the process exits. #771
 
 ### Fixed
 
@@ -32,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * A session created during a background launch now ends after the background timeout (15 minutes by default). Previously, it could continue into a foreground visit hours later. #773
 * Session Replay data that no session covers is now deleted from the device. Previously, it stayed there and was processed at every launch, but never sent. #774
 * A launch that cannot read the stored sessions, for example before the first unlock after a restart, no longer writes over them. #774
+* Session rotation at the maximum session length (4 hours by default) and expiry after the background timeout (15 minutes by default) now run when the agent is installed off the main thread, for example by React Native. #771
 
 ## [2.6.0] - 2026-11-19
 
