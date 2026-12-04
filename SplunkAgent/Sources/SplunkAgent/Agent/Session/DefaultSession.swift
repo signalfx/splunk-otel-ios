@@ -30,7 +30,7 @@ class DefaultSession: AgentSession {
 
     var refreshJob: RepeatingJob?
 
-    private var sessionsModel: SessionsModel
+    let sessionsModel: SessionsModel
     private(set) lazy var currentSession: SessionItem = startSession()
 
     private var lastActivity: Date?
