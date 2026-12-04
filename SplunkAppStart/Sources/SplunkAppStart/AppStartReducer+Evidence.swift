@@ -33,11 +33,15 @@ extension AppStartReducer.Evidence {
         return evidence
     }
 
-    func recordingForeground(_ timestamp: Date) -> Self {
+    func recordingForeground(
+        _ timestamp: Date,
+        applicationState: AppStartReducer.ForegroundApplicationState
+    ) -> Self {
         var evidence = self
 
         // Native evidence replaces a boundary imported before SDK installation.
         evidence.foregroundBoundary = .native(timestamp)
+        evidence.foregroundApplicationState = applicationState
         return evidence
     }
 

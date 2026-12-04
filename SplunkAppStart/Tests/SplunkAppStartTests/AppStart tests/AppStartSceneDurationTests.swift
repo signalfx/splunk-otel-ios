@@ -38,7 +38,7 @@ extension AppStartReducerTests {
         )
         let foregroundResult = AppStartReducer.reduce(
             state: .initial(evidence),
-            event: .willEnterForeground(foreground)
+            event: .willEnterForegroundWithApplicationState(foreground, .inactive)
         )
         let activationResult = AppStartReducer.reduce(
             state: foregroundResult.state,
@@ -52,6 +52,51 @@ extension AppStartReducerTests {
         guard case .suppress(.maxDurationExceeded) = activationResult.action else {
             XCTFail("Expected an overlong cold scene activation to be suppressed by the duration guard.")
             return
+        }
+    }
+
+    func testSceneSilentPushThenOpenRemainsWarmWhenForegroundStateIsBackground() {
+        let foregroundDelays: [TimeInterval] = [4.399, 4 * 60 * 60]
+        for (index, foregroundDelay) in foregroundDelays.enumerated() {
+            let processStart = Date(
+                timeIntervalSinceReferenceDate: 19_500 + Double(index) * 20_000
+            )
+            let launch = processStart.addingTimeInterval(0.1)
+            let foreground = processStart.addingTimeInterval(foregroundDelay)
+            let active = foreground.addingTimeInterval(0.441)
+            var state = AppStartReducer.State.initial(
+                AppStartReducer.Evidence(
+                    processStart: processStart,
+                    launchOrigin: .unknown,
+                    didFinishLaunching: nil,
+                    foregroundBoundary: nil,
+                    didBecomeActive: nil,
+                    sceneLifecycleEnabled: true,
+                    backgroundEntryNotificationIsReliable: true
+                )
+            )
+
+            for event in [
+                AppStartReducer.Event.didFinishLaunching(launch, .background),
+                .willEnterForegroundWithApplicationState(foreground, .background)
+            ] {
+                state = AppStartReducer.reduce(state: state, event: event).state
+            }
+
+            let result = AppStartReducer.reduce(
+                state: state,
+                event: .didBecomeActive(active)
+            )
+
+            guard case let .send(span) = result.action else {
+                XCTFail("Expected a push-launched app opened by the user to emit a warm AppStart.")
+                continue
+            }
+
+            XCTAssertEqual(span.type, AppStartType.warm)
+            XCTAssertEqual(span.start, foreground)
+            XCTAssertEqual(span.end, active)
+            XCTAssertEqual(span.end.timeIntervalSince(span.start), 0.441, accuracy: 0.000001)
         }
     }
 }

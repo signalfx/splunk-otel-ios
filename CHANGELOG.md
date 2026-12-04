@@ -19,7 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * A page in an instrumented web view now asks the app for the current session as soon as it loads, and again when it returns from the back-forward cache. Before, a page that loaded after a session change used the session of the first `integrateWithBrowserRum(_:)` call for up to 5 seconds. DEMRUM-6858
 * Calling `integrateWithBrowserRum(_:)` again on the same web view no longer removes and re-adds the bridge's message handler, so a session request from the page can no longer fail during the call. DEMRUM-6858
 * Disabled Session Replay wireframe playback when the agent detects React Native or Flutter. DEMRUM-5171
-* Fixed scene-based cold AppStart launches being classified as warm when `UIApplication` reports a background state during launch. On platforms where app-level background notifications reliably identify a prior background entry, prompt initial foreground activation is classified as cold; candidates longer than ten seconds are suppressed instead of reclassified as warm. DEMRUM-7394
+* Fixed scene-based cold AppStart launches being classified as warm when `UIApplication` reports a background state during launch. On supported platforms, cold classification now also requires `.inactive` at the foreground boundary; background-launched apps that are opened later remain warm. Candidates longer than ten seconds are suppressed instead of reclassified as warm. DEMRUM-7394
 
 ## [2.6.0] - 2026-11-19
 

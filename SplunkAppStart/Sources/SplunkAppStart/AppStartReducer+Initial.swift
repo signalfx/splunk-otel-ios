@@ -35,7 +35,18 @@ extension AppStartReducer {
             )
 
         case let .willEnterForeground(timestamp):
-            return reduceInitialForeground(evidence: evidence, timestamp: timestamp)
+            return reduceInitialForeground(
+                evidence: evidence,
+                timestamp: timestamp,
+                applicationState: .unknown
+            )
+
+        case let .willEnterForegroundWithApplicationState(timestamp, applicationState):
+            return reduceInitialForeground(
+                evidence: evidence,
+                timestamp: timestamp,
+                applicationState: applicationState
+            )
 
         case let .didBecomeActive(timestamp):
             return resolve(evidence.recordingActivation(timestamp))
@@ -96,7 +107,8 @@ extension AppStartReducer {
 
     private static func reduceInitialForeground(
         evidence: Evidence,
-        timestamp: Date
+        timestamp: Date,
+        applicationState: ForegroundApplicationState
     ) -> Result {
         guard !evidence.hasNativeForegroundBoundary else {
             let reason = AppStartSuppressionReason.conflictingLifecycleEvidence
@@ -114,7 +126,12 @@ extension AppStartReducer {
             )
         }
 
-        return resolve(evidence.recordingForeground(timestamp))
+        return resolve(
+            evidence.recordingForeground(
+                timestamp,
+                applicationState: applicationState
+            )
+        )
     }
 
     private static func reduceInitialBackground(_ evidence: Evidence) -> Result {
@@ -199,10 +216,12 @@ extension AppStartReducer {
     /// A scene-based app can report `.background` during a user-initiated launch.
     ///
     /// Only infer a foreground scene launch when app-level background notifications
-    /// reliably expose background work. The duration guard runs after this decision.
+    /// are reliable and UIApplication is inactive at the foreground boundary. The
+    /// duration guard runs after this decision.
     private static func isForegroundSceneLaunch(_ evidence: Evidence) -> Bool {
         guard evidence.sceneLifecycleEnabled,
             evidence.backgroundEntryNotificationIsReliable,
+            evidence.foregroundApplicationState == .inactive,
             evidence.hybridHandoff == .notReceived,
             !evidence.didEnterBackground,
             evidence.willEnterForeground != nil,
