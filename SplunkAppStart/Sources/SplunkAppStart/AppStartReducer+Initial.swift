@@ -34,14 +34,7 @@ extension AppStartReducer {
                 )
             )
 
-        case let .willEnterForeground(timestamp):
-            return reduceInitialForeground(
-                evidence: evidence,
-                timestamp: timestamp,
-                applicationState: .unknown
-            )
-
-        case let .willEnterForegroundWithApplicationState(timestamp, applicationState):
+        case let .willEnterForeground(timestamp, applicationState):
             return reduceInitialForeground(
                 evidence: evidence,
                 timestamp: timestamp,

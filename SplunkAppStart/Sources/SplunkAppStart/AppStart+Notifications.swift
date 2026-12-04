@@ -39,20 +39,7 @@ extension AppStart {
             to: UIApplication.willEnterForegroundNotification,
             in: &tokens,
             generation: generation,
-            event: { notification, timestamp in
-                guard Thread.isMainThread else {
-                    return .willEnterForegroundWithApplicationState(timestamp, .unknown)
-                }
-
-                let application = notification.object as? UIApplication
-                let applicationState =
-                    application.map(\.applicationState) ?? UIApplication.shared.applicationState
-
-                return .willEnterForegroundWithApplicationState(
-                    timestamp,
-                    Self.foregroundApplicationState(for: applicationState)
-                )
-            }
+            event: Self.willEnterForegroundEvent
         )
         listen(
             to: UIApplication.didBecomeActiveNotification,
@@ -219,5 +206,23 @@ extension AppStart {
         @unknown default:
             return .unknown
         }
+    }
+
+    private static func willEnterForegroundEvent(
+        notification: Notification,
+        timestamp: Date
+    ) -> AppStartReducer.Event {
+        guard Thread.isMainThread else {
+            return .willEnterForeground(timestamp)
+        }
+
+        let application = notification.object as? UIApplication
+        let applicationState =
+            application.map(\.applicationState) ?? UIApplication.shared.applicationState
+
+        return .willEnterForeground(
+            timestamp,
+            Self.foregroundApplicationState(for: applicationState)
+        )
     }
 }

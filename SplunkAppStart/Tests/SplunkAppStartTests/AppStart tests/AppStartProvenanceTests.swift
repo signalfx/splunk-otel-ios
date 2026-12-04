@@ -66,7 +66,7 @@ extension AppStartReducerTests {
 
         for event in [
             AppStartReducer.Event.didFinishLaunching(launch, .background),
-            .willEnterForegroundWithApplicationState(foreground, .inactive)
+            .willEnterForeground(foreground, .inactive)
         ] {
             state = AppStartReducer.reduce(state: state, event: event).state
         }
@@ -99,7 +99,7 @@ extension AppStartReducerTests {
 
         for event in [
             AppStartReducer.Event.didFinishLaunching(launch, .background),
-            .willEnterForegroundWithApplicationState(foreground, .background)
+            .willEnterForeground(foreground, .background)
         ] {
             state = AppStartReducer.reduce(state: state, event: event).state
         }

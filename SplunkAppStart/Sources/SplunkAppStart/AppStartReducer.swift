@@ -164,8 +164,7 @@ enum AppStartReducer {
 
     enum Event {
         case didFinishLaunching(Date, LaunchOrigin)
-        case willEnterForeground(Date)
-        case willEnterForegroundWithApplicationState(Date, ForegroundApplicationState)
+        case willEnterForeground(Date, ForegroundApplicationState = .unknown)
         case didBecomeActive(Date)
         case willResignActive
         case didEnterBackground
@@ -234,8 +233,7 @@ enum AppStartReducer {
         event: Event
     ) -> Result {
         switch event {
-        case let .willEnterForeground(timestamp),
-            let .willEnterForegroundWithApplicationState(timestamp, _):
+        case let .willEnterForeground(timestamp, _):
             return (.foregrounding(resolution, timestamp), nil)
 
         case .didBecomeActive:
@@ -261,8 +259,7 @@ enum AppStartReducer {
         case let .didBecomeActive(end):
             return resolveHotStart(resolution: resolution, start: start, end: end)
 
-        case let .willEnterForeground(timestamp),
-            let .willEnterForegroundWithApplicationState(timestamp, _):
+        case let .willEnterForeground(timestamp, _):
             let reason = AppStartSuppressionReason.conflictingLifecycleEvidence
             return (
                 .foregrounding(.invalidActivation(reason), timestamp),

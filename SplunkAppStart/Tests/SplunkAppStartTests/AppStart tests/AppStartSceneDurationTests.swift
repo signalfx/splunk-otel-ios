@@ -38,7 +38,7 @@ extension AppStartReducerTests {
         )
         let foregroundResult = AppStartReducer.reduce(
             state: .initial(evidence),
-            event: .willEnterForegroundWithApplicationState(foreground, .inactive)
+            event: .willEnterForeground(foreground, .inactive)
         )
         let activationResult = AppStartReducer.reduce(
             state: foregroundResult.state,
@@ -78,7 +78,7 @@ extension AppStartReducerTests {
 
             for event in [
                 AppStartReducer.Event.didFinishLaunching(launch, .background),
-                .willEnterForegroundWithApplicationState(foreground, .background)
+                .willEnterForeground(foreground, .background)
             ] {
                 state = AppStartReducer.reduce(state: state, event: event).state
             }
