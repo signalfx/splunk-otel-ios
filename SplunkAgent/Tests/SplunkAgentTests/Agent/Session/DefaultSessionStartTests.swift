@@ -337,7 +337,10 @@ final class DefaultSessionStartTests: XCTestCase {
         interceptor: ((SpanData) -> SpanData?)?,
         eventManagerType _: Manager.Type
     ) throws -> (DefaultSession, Manager) {
-        let configuration = try ConfigurationTestBuilder.buildDefault().spanInterceptor(interceptor)
+        // Without an endpoint, the exporter writes to pending storage and creates no background `URLSession`.
+        // Creating one blocks the export queue until `nsurlsessiond` replies, which on a simulator that has
+        // just started takes longer than the waits below.
+        let configuration = ConfigurationTestBuilder.buildDefaultWithoutEndpoint().spanInterceptor(interceptor)
         let defaultSession = try DefaultSessionTestBuilder.build(named: name)
         let agent = try AgentTestBuilder.build(with: configuration, session: defaultSession)
         defaultSession.owner = agent
