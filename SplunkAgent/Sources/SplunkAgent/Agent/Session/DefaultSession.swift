@@ -61,7 +61,7 @@ class DefaultSession: AgentSession {
     /// ids. Bounded by ``maxHeldSessionStarts``. Accessed only on `accessQueue`.
     var pendingSessionStarts: [PendingSessionStart] = []
 
-    let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
+    let logger: DefaultLogAgent
     let resetNotifications = SessionResetNotifications()
 
 
@@ -187,8 +187,17 @@ class DefaultSession: AgentSession {
     ///
     /// The session observes the application lifecycle from here on, but it is not refreshed, and so
     /// not rotated, until ``startRefreshing()``.
-    required init(sessionsModel: SessionsModel = SessionsModel()) {
+    ///
+    /// - Parameters:
+    ///   - sessionsModel: The storage of the sessions.
+    ///   - logPoolName: The log pool that the session's logger writes to. A test gives a pool of its own,
+    ///     so that other tests cannot change or silence the pool it reads.
+    required init(
+        sessionsModel: SessionsModel = SessionsModel(),
+        logPoolName: String = PackageIdentifier.instance()
+    ) {
         self.sessionsModel = sessionsModel
+        logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
         accessQueue = DispatchQueue(label: queueName)

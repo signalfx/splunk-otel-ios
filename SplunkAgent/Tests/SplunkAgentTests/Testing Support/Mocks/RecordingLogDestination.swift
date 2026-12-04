@@ -25,17 +25,16 @@ final class RecordingLogDestination: LogDestination, @unchecked Sendable {
 
     // MARK: - Private
 
-    private let condition = NSCondition()
+    private let lock = NSLock()
     private var messages: [String] = []
 
 
     // MARK: - LogDestination
 
     func write(logMessage: LogMessage) {
-        condition.lock()
-        messages.append(logMessage.message)
-        condition.broadcast()
-        condition.unlock()
+        lock.withLock {
+            messages.append(logMessage.message)
+        }
     }
 
 
@@ -43,19 +42,53 @@ final class RecordingLogDestination: LogDestination, @unchecked Sendable {
 
     /// Waits until a written message contains `text`.
     ///
+    /// The wait suspends instead of blocking its thread, as the logger delivers messages from tasks
+    /// that need the threads of the same pool.
+    ///
     /// - Returns: `true` if such a message was written within `timeout` seconds.
-    func waitForMessage(containing text: String, timeout: TimeInterval = 5) -> Bool {
+    func waitForMessage(containing text: String, timeout: TimeInterval = 5) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
 
-        condition.lock()
-        defer { condition.unlock() }
-
-        while !messages.contains(where: { $0.contains(text) }) {
-            guard condition.wait(until: deadline) else {
+        while !contains(text) {
+            guard Date() < deadline else {
                 return false
             }
+
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
 
         return true
+    }
+
+
+    /// Waits until messages that `logger` writes at the info level reach this destination.
+    ///
+    /// A new logger and a new log processor learn the pool's settings, and each other, asynchronously.
+    /// Until they have, a message is dropped. Call this on a pool that only the test uses, before the
+    /// action under test, so that the action's message is not lost to that start-up.
+    ///
+    /// - Returns: `true` if a message arrived within `timeout` seconds.
+    func waitUntilReceiving(from logger: DefaultLogAgent, timeout: TimeInterval = 5) async -> Bool {
+        let probe = "RecordingLogDestination probe \(UUID().uuidString)"
+        let deadline = Date().addingTimeInterval(timeout)
+
+        while Date() < deadline {
+            logger.log(level: .info) { probe }
+
+            if await waitForMessage(containing: probe, timeout: 0.1) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+
+    // MARK: - Private methods
+
+    private func contains(_ text: String) -> Bool {
+        lock.withLock {
+            messages.contains { $0.contains(text) }
+        }
     }
 }

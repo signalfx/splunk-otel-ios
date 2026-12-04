@@ -27,25 +27,36 @@ extension DefaultSessionTests {
     // MARK: - Rotation logging
 
     /// The refresh logs a background timeout rotation, with its own message.
-    func testBackgroundTimeoutRotationIsLogged() throws {
+    ///
+    /// The session logs to a pool of its own, which only this test's processor reads. The agent's pool is
+    /// shared by every test in the process, and its settings are shared too: any test that stops an agent
+    /// silences it. The test creates the processor with the async initializer, which returns once the
+    /// processor is registered, because a record reaches only the processors registered when it is delivered.
+    /// The settings of the new pool reach the session's logger asynchronously, so the test waits until the
+    /// logger reaches the processor before it makes the session rotate.
+    func testBackgroundTimeoutRotationIsLogged() async throws {
+        let poolName = PackageIdentifier.instance(named: "rotationLogTest-\(UUID().uuidString)")
         let destination = RecordingLogDestination()
-        let processor = DefaultLogProcessor(
-            poolName: PackageIdentifier.instance(),
+        let processor = await DefaultLogProcessor(
+            poolName: poolName,
             subsystem: PackageIdentifier.default,
             destinations: [destination]
         )
         .verbosity(.verbose)
-        defer { processor.verbosity(.silent) }
 
-        let session = try DefaultSessionTestBuilder.build(named: "backgroundTimeoutLogTest")
+        let session = try DefaultSessionTestBuilder.build(named: "backgroundTimeoutLogTest", logPoolName: poolName)
+        let isReady = await destination.waitUntilReceiving(from: session.logger)
+        XCTAssertTrue(isReady, "The session's logger did not reach the test's log processor.")
+
         session.testSessionTimeout = 0
         session.enterBackground = Date().addingTimeInterval(-1)
         session.refreshSession()
         session.testSessionTimeout = nil
 
-        XCTAssertTrue(
-            destination.waitForMessage(containing: "exceeded the length limit for running in background"),
-            "The background timeout rotation was not logged."
-        )
+        let isLogged = await destination.waitForMessage(containing: "exceeded the length limit for running in background")
+        XCTAssertTrue(isLogged, "The background timeout rotation was not logged.")
+
+        // Keeps the processor registered until the message has arrived
+        withExtendedLifetime(processor) {}
     }
 }

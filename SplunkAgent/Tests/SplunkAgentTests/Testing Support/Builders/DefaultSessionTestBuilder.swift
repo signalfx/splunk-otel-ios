@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import SplunkCommon
+
 @testable import SplunkAgent
 
 final class DefaultSessionTestBuilder {
@@ -26,15 +28,20 @@ final class DefaultSessionTestBuilder {
     /// - Parameters:
     ///   - named: The name of the test, which keys the session's storage.
     ///   - startsRefreshing: Whether the session starts refreshing, as `SplunkRum.install` makes it do.
+    ///   - logPoolName: The log pool of the session's logger, the agent's pool unless a test gives its own.
     ///
     /// - Returns: The new session.
     ///
     /// - Throws: Nothing at present; the signature keeps existing call sites unchanged.
-    static func build(named: String, startsRefreshing: Bool = true) throws -> DefaultSession {
+    static func build(
+        named: String,
+        startsRefreshing: Bool = true,
+        logPoolName: String = PackageIdentifier.instance()
+    ) throws -> DefaultSession {
         // Build session with preconfigured storage
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
         let sessionModel = SessionsModel(storage: storage)
-        let session = DefaultSession(sessionsModel: sessionModel)
+        let session = DefaultSession(sessionsModel: sessionModel, logPoolName: logPoolName)
 
         if startsRefreshing {
             session.startRefreshing()
