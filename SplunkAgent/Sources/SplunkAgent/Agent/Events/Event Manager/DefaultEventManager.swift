@@ -172,8 +172,11 @@ class DefaultEventManager: AgentEventManager {
         }
     }
 
+    /// Sends a Session Replay data chunk under the session that covers its start.
+    ///
+    /// The start is looked up at the chunk's millisecond precision, see ``sessionId(forReplayChunkStartingAt:)``.
     private func publishSessionReplay(data: Data, metadata: Metadata, completion: @escaping (Bool) -> Void) {
-        guard let sessionId = agent.session.sessionId(for: metadata.timestamp)
+        guard let sessionId = sessionId(forReplayChunkStartingAt: metadata.startUnixMs)
         else {
             completion(false)
 
@@ -299,6 +302,24 @@ class DefaultEventManager: AgentEventManager {
 // MARK: - Session Replay Utils
 
 extension DefaultEventManager {
+
+    /// The session that covers a Session Replay chunk's start, at the chunk's millisecond precision.
+    ///
+    /// The module gives a chunk's start in whole milliseconds, cut down from the real start, so the real start
+    /// can be anywhere in that millisecond. A session covers the chunk when it covers part of that millisecond:
+    /// the newest session that started by the end of the millisecond and is still open then, or else the
+    /// session that is open at its beginning and whose window ends inside it. Other callers of the lookup keep
+    /// full precision. Nothing here converts to an integer, so no start value can trap.
+    ///
+    /// - Parameter startUnixMs: The chunk's start, in whole milliseconds since 1970.
+    ///
+    /// - Returns: The covering session's identifier, or `nil` when no session covers the millisecond.
+    private func sessionId(forReplayChunkStartingAt startUnixMs: Int) -> String? {
+        let millisecondStart = Date(timeIntervalSince1970: Double(startUnixMs) / 1_000)
+        let millisecondEnd = Date(timeIntervalSince1970: (Double(startUnixMs) + 1) / 1_000)
+
+        return agent.session.sessionId(for: millisecondEnd) ?? agent.session.sessionId(for: millisecondStart)
+    }
 
     func prepareSessionReplayIndex(sessionId: String, timestamp: Date) async -> Int? {
         do {
