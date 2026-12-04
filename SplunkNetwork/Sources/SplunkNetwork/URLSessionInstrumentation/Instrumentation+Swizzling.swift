@@ -103,10 +103,10 @@ extension URLSessionTask {
     /// A subclass's saved implementation can call `super`,
     /// and looking up the swizzled selector again on that subclass would recurse into it.
     static func installBaseTaskHooks(setStateSelector: Selector, resumeSelector: Selector) {
-        if let method = class_getInstanceMethod(URLSessionTask.self, setStateSelector) {
+        if let method = class_getInstanceMethod(Self.self, setStateSelector) {
             let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector, Int) -> Void).self)
             let block: @convention(block) (URLSessionTask, Int) -> Void = { task, rawState in
-                if let state = URLSessionTask.State(rawValue: rawState) {
+                if let state = Self.State(rawValue: rawState) {
                     task.finalizeSpanIfCompleted(state: state)
                 }
                 previous(task, setStateSelector, rawState)
@@ -114,7 +114,7 @@ extension URLSessionTask {
             method_setImplementation(method, imp_implementationWithBlock(block))
         }
 
-        if let method = class_getInstanceMethod(URLSessionTask.self, resumeSelector) {
+        if let method = class_getInstanceMethod(Self.self, resumeSelector) {
             let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector) -> Void).self)
             let block: @convention(block) (URLSessionTask) -> Void = { task in
                 task.startSpanOnResume()
