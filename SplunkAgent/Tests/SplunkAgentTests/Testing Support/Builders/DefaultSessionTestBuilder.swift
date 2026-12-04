@@ -74,4 +74,13 @@ final class DefaultSessionTestBuilder {
 
         return session
     }
+
+    /// Builds a session over storage that holds the given sessions, as at a launch after they were stored.
+    ///
+    /// At creation the session closes the newest stored session and starts the current one.
+    static func build(named: String, storedSessions: [SessionItem]) throws -> DefaultSession {
+        let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: named, storing: storedSessions)
+        let sessionModel = SessionsModel(storage: storage)
+        return DefaultSession(sessionsModel: sessionModel)
+    }
 }
