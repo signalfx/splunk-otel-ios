@@ -144,6 +144,9 @@ extension DefaultSession {
             return
         }
 
+        // Save changes into cache, outside the access queue
+        saveSessions()
+
         // We will announce that the session closing is done
         resetNotifications.postQueuedOnMainThread()
     }

@@ -313,7 +313,8 @@ class DefaultSession: AgentSession {
 
     /// Closes the current session, makes a new one current and holds its start event.
     ///
-    /// Callers must hold the access queue, and must not post notifications in it.
+    /// Callers must hold the access queue, and must not post notifications in it. The session list is not
+    /// written to storage here: callers call ``saveSessions()`` after they leave the access queue.
     ///
     /// - Parameters:
     ///   - previousSessionId: The new session's `session.previous_id`, if it has one.
@@ -333,10 +334,15 @@ class DefaultSession: AgentSession {
             PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
         )
 
-        // Save changes into cache
-        sessionsModel.sync()
-
         return currentSession
+    }
+
+    /// Writes the session list to storage.
+    ///
+    /// Call it outside the access queue: `UserDefaults` posts `didChangeNotification` on the writing thread
+    /// before the write returns, and an observer of it can look up a session, which takes the access queue.
+    func saveSessions() {
+        sessionsModel.sync()
     }
 
     func endSession() {
