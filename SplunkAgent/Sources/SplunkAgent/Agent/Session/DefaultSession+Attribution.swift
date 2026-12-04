@@ -38,14 +38,17 @@ extension DefaultSession {
         let tolerance = Self.deadlineTolerance
         let maximumLength = maxSessionLength
         let terminatingSessionId = isTerminating ? currentSession?.id : nil
+        let sessions = sessionsModel.sessions
+        let sortedStarts = sessions.map(\.start).sorted()
         var newestCovering: SessionItem?
 
-        for session in sessionsModel.sessions {
+        for session in sessions {
             let end = effectiveEnd(
                 of: session,
                 tolerance: tolerance,
                 maximumLength: maximumLength,
-                terminatingSessionId: terminatingSessionId
+                terminatingSessionId: terminatingSessionId,
+                nextStart: session.end == nil ? sortedStarts.first { $0 > session.start } : nil
             )
 
             guard timestamp >= session.start,
@@ -64,7 +67,9 @@ extension DefaultSession {
     /// The last timestamp a session can legitimately own.
     ///
     /// A record with no end, such as one that an earlier agent version closed without storing its end,
-    /// is bounded by the maximum length only, as earlier versions bounded every record.
+    /// is bounded by the maximum length, as earlier versions bounded every record, and by the start of the
+    /// next session: sessions do not overlap, so a time after a newer session ended is in a gap, not in
+    /// the older session.
     ///
     /// The tolerance applies only to the maximum-length bound, because the rotation at that boundary
     /// runs from a deadline call on the main queue that can start slightly late. An explicit end is
@@ -80,12 +85,14 @@ extension DefaultSession {
     ///   - tolerance: The late-deadline tolerance for the maximum-length bound.
     ///   - maximumLength: The maximum session length, read once by the caller.
     ///   - terminatingSessionId: The ID of the current session while the app is terminating, else `nil`.
+    ///   - nextStart: The earliest start of a stored session that started after this one, or `nil`.
     /// - Returns: The last timestamp the session can own.
     func effectiveEnd(
         of session: SessionItem,
         tolerance: TimeInterval,
         maximumLength: TimeInterval,
-        terminatingSessionId: String?
+        terminatingSessionId: String?,
+        nextStart: Date?
     ) -> Date {
         let maximumEnd = session.start + maximumLength + tolerance
 
@@ -93,7 +100,11 @@ extension DefaultSession {
             return maximumEnd
         }
 
-        return session.end.map { min($0, maximumEnd) } ?? maximumEnd
+        if let end = session.end {
+            return min(end, maximumEnd)
+        }
+
+        return nextStart.map { min($0, maximumEnd) } ?? maximumEnd
     }
 
 
