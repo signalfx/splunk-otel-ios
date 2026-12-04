@@ -86,28 +86,6 @@ class DefaultSession: AgentSession {
     /// Default value is 1 second.
     var sessionRefreshInterval: Double = 1
 
-    /// Session inactivity timeout (defined in seconds).
-    ///
-    /// Default value is 15 minutes.
-    var sessionTimeout: Double {
-        let unitTest = testSessionTimeout
-        let configuration = owner?.agentConfiguration.sessionTimeout
-        let defaultValue = ConfigurationDefaults.sessionTimeout
-
-        return unitTest ?? configuration ?? defaultValue
-    }
-
-    /// The maximal length of one session (defined in seconds).
-    ///
-    /// Default value is 1 hour.
-    var maxSessionLength: Double {
-        let unitTest = testMaxSessionLength
-        let configuration = owner?.agentConfiguration.maxSessionLength
-        let defaultValue = ConfigurationDefaults.maxSessionLength
-
-        return unitTest ?? configuration ?? defaultValue
-    }
-
 
     // MARK: - Computed properties
 
