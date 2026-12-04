@@ -125,6 +125,15 @@ final class TaskCreationSwizzlingTests: XCTestCase {
         }
     }
 
+    // MARK: - Task class discovery
+
+    func testProxyProbeStillDiscoversBaseTaskLifecycleMethods() {
+        // A wrapper can forward to a URLSessionTask without belonging to its class hierarchy.
+        let discovered = swizzledUrlSessionClasses(probeTaskClass: NSObject.self)
+
+        XCTAssertEqual(discovered.filter { $0 === URLSessionTask.self }.count, 1)
+    }
+
     // MARK: - Upload Task Completion Handler Tests
 
     func testUploadTaskWithDataAndCompletion_CreatesSpan() {

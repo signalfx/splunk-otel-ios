@@ -28,6 +28,10 @@ extension URLSessionTask {
         defer {
             splunkSwizzledSetState(state: state)
         }
+        finalizeSpanIfCompleted(state: state)
+    }
+
+    fileprivate func finalizeSpanIfCompleted(state: URLSessionTask.State) {
         if !isSupportedTask(task: self) {
             return
         }
@@ -53,6 +57,10 @@ extension URLSessionTask {
         defer {
             splunkSwizzledResume()
         }
+        startSpanOnResume()
+    }
+
+    fileprivate func startSpanOnResume() {
         if !isSupportedTask(task: self) {
             return
         }
@@ -152,6 +160,11 @@ func swizzledUrlSessionClasses() -> [AnyClass] {
         session.finishTasksAndInvalidate()
     }
 
+    return swizzledUrlSessionClasses(probeTaskClass: object_getClass(localDataTask))
+}
+
+/// Discovers lifecycle method owners from the probe class, or from Foundation if the probe is a proxy.
+func swizzledUrlSessionClasses(probeTaskClass: AnyClass?) -> [AnyClass] {
     let setStateSelector = NSSelectorFromString("setState:")
     var classes: [AnyClass] = []
     var seenClasses = Set<ObjectIdentifier>()
@@ -160,7 +173,7 @@ func swizzledUrlSessionClasses() -> [AnyClass] {
     // proxy objects here, though, and the proxy's class hierarchy may not expose setState:. In
     // that case, find already-loaded URLSessionTask subclasses directly in the Objective-C
     // runtime so we can still hook the underlying Foundation implementations.
-    if let taskClass = object_getClass(localDataTask) {
+    if let taskClass = probeTaskClass, taskClass === URLSessionTask.self || isURLSessionTaskSubclass(taskClass) {
         var currentClass: AnyClass? = taskClass
         while let candidate = currentClass {
             appendIfOverridesSetState(candidate, selector: setStateSelector, to: &classes, seen: &seenClasses)
@@ -173,6 +186,10 @@ func swizzledUrlSessionClasses() -> [AnyClass] {
     guard classes.isEmpty else {
         return classes
     }
+
+    // Data tasks can inherit both lifecycle methods directly from URLSessionTask. Include
+    // the base explicitly so a proxy cannot hide those methods from discovery.
+    appendIfOverridesSetState(URLSessionTask.self, selector: setStateSelector, to: &classes, seen: &seenClasses)
 
     var classCount = Int(objc_getClassList(nil, 0))
     guard classCount > 0 else {
@@ -205,7 +222,7 @@ func swizzledUrlSessionClasses() -> [AnyClass] {
 }
 
 private func isURLSessionTaskSubclass(_ candidate: AnyClass) -> Bool {
-    var superclass = class_getSuperclass(candidate)
+    var superclass: AnyClass? = class_getSuperclass(candidate)
     while let current = superclass {
         if current === URLSessionTask.self {
             return true
@@ -250,6 +267,11 @@ func swizzleUrlSession() {
     let resumeSelector = NSSelectorFromString("resume")
 
     for classToSwizzle in classes {
+        if classToSwizzle === URLSessionTask.self {
+            installBaseTaskHooks(setStateSelector: setStateSelector, resumeSelector: resumeSelector)
+            continue
+        }
+
         swizzle(oneClass: classToSwizzle, original: setStateSelector, swizzled: #selector(URLSessionTask.splunkSwizzledSetState(state:)))
 
         // Each class now owns its swizzled method entry, so classes that share a resume IMP
@@ -259,6 +281,32 @@ func swizzleUrlSession() {
         }
 
         swizzle(oneClass: classToSwizzle, original: resumeSelector, swizzled: #selector(URLSessionTask.splunkSwizzledResume))
+    }
+}
+
+/// Call the base implementations directly.
+///
+/// A subclass's saved implementation can call `super`,
+/// and looking up the swizzled selector again on that subclass would recurse into it.
+private func installBaseTaskHooks(setStateSelector: Selector, resumeSelector: Selector) {
+    if let method = class_getInstanceMethod(URLSessionTask.self, setStateSelector) {
+        let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector, Int) -> Void).self)
+        let block: @convention(block) (URLSessionTask, Int) -> Void = { task, rawState in
+            if let state = URLSessionTask.State(rawValue: rawState) {
+                task.finalizeSpanIfCompleted(state: state)
+            }
+            previous(task, setStateSelector, rawState)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+
+    if let method = class_getInstanceMethod(URLSessionTask.self, resumeSelector) {
+        let previous = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector) -> Void).self)
+        let block: @convention(block) (URLSessionTask) -> Void = { task in
+            task.startSpanOnResume()
+            previous(task, resumeSelector)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
     }
 }
 
