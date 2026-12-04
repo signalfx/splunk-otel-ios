@@ -22,9 +22,9 @@ import SplunkNetwork
 import UIKit
 
 // Set APPD_STARTUP_ORDER in the AgentTestApp target's Build Settings, then rebuild.
-// - APPD_FIRST (default): Initialize AppDynamics before calling SplunkRum.install.
+// - APPD_FIRST: Initialize AppDynamics before calling SplunkRum.install.
 // - APPD_SECOND: Initialize AppDynamics after the SplunkRum.install call.
-// - APPD_DISABLED: Run the Splunk baseline. The AppDynamics SDK stays linked but is never initialized here.
+// - APPD_DISABLED (default): Run the Splunk baseline without initializing AppDynamics.
 // For either enabled mode, set APPDYNAMICS_EUM_APP_KEY in the local Xcode scheme under Run > Arguments.
 #if !APPD_FIRST && !APPD_SECOND && !APPD_DISABLED
     #error("Set APPD_STARTUP_ORDER to APPD_FIRST, APPD_SECOND, or APPD_DISABLED.")
