@@ -26,6 +26,13 @@ extension DefaultSession {
     /// Callers must hold the access queue. Backs the public `sessionId(for:)`; spans get their session
     /// at start instead.
     func sessionLocked(for timestamp: Date) -> SessionItem? {
+        // A time that is not finite belongs to no session. Checked here because a NaN time passes the
+        // comparisons below in apps built with SDKs before iOS 27.2, whose `Date` takes `<=` and `>=`
+        // from `Comparable`: `!(rhs < lhs)`, which is `true` for NaN.
+        guard timestamp.timeIntervalSinceReferenceDate.isFinite else {
+            return nil
+        }
+
         // Read once: each lookup scans the whole stored history, and `maxSessionLength` reads the
         // configuration.
         let tolerance = Self.deadlineTolerance
