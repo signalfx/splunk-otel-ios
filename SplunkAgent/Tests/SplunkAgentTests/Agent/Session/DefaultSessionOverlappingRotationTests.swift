@@ -29,6 +29,11 @@ extension DefaultSessionTests {
     /// The first rotation pauses while it saves its new session. A second rotation on another thread
     /// starts meanwhile. Each did-reset carries the session that its rotation created, and the will-reset
     /// is posted once for each closing session.
+    ///
+    /// The test asserts only the order the code guarantees: the will-resets in rotation order, the
+    /// did-resets in rotation order, and each will-reset before the did-reset of its own rotation. The
+    /// will-reset of the second rotation and the did-reset of the first can arrive in either order,
+    /// because they are posted from different queues.
     func testOverlappingRotationsAnnounceTheirOwnSessions() throws {
         let storage = PausingKeyValueStorage()
         let session = DefaultSession(sessionsModel: SessionsModel(storage: storage))
@@ -62,15 +67,22 @@ extension DefaultSessionTests {
         let secondId = try XCTUnwrap(didResets.first?.sessionId, "The first rotation was not announced.")
         let thirdId = session.currentSessionId
         XCTAssertNotEqual(secondId, thirdId)
+        let ids: Set = [firstId, secondId, thirdId]
+        let posts = recorder.posts(naming: ids)
+        XCTAssertEqual(posts.count, 4, "Something other than the two will-resets and two did-resets was posted.")
         XCTAssertEqual(
-            recorder.posts(naming: [firstId, secondId, thirdId]),
-            [
-                .willReset(firstId, isMainThread: false),
-                .willReset(secondId, isMainThread: false),
-                .didReset(secondId, previous: firstId),
-                .didReset(thirdId)
-            ]
+            recorder.willResets(naming: ids),
+            [.willReset(firstId, isMainThread: false), .willReset(secondId, isMainThread: false)]
         )
+        XCTAssertEqual(recorder.didResets(naming: ids), [.didReset(secondId, previous: firstId), .didReset(thirdId)])
+
+        // Each will-reset comes before the did-reset of its own rotation.
+        let firstWillReset = try XCTUnwrap(posts.firstIndex(of: .willReset(firstId, isMainThread: false)))
+        let firstDidReset = try XCTUnwrap(posts.firstIndex(of: .didReset(secondId, previous: firstId)))
+        let secondWillReset = try XCTUnwrap(posts.firstIndex(of: .willReset(secondId, isMainThread: false)))
+        let secondDidReset = try XCTUnwrap(posts.firstIndex(of: .didReset(thirdId)))
+        XCTAssertLessThan(firstWillReset, firstDidReset)
+        XCTAssertLessThan(secondWillReset, secondDidReset)
     }
 
     /// A rotation that a will-reset observer starts for the closing session does nothing.

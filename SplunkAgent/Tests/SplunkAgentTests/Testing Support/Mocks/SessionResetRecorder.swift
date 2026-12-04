@@ -114,6 +114,12 @@ final class SessionResetRecorder {
             }
     }
 
+    /// The recorded will-reset posts whose `object` or previous session ID is one of the given IDs, in posting order.
+    func willResets(naming sessionIds: Set<String>) -> [Post] {
+        posts(naming: sessionIds)
+            .filter { $0.name == DefaultSession.sessionWillResetNotification }
+    }
+
     /// The recorded did-reset posts whose `object` or previous session ID is one of the given IDs, in posting order.
     func didResets(naming sessionIds: Set<String>) -> [Post] {
         posts(naming: sessionIds)
