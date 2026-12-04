@@ -192,7 +192,9 @@ final class SessionsModelTests: XCTestCase {
             let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
             let notificationCenter = NotificationCenter()
 
-            let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) { .unavailable }
+            let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) {
+                unreadableStorage.isReadable ? .available : .unavailable
+            }
             sessionModel.append(current)
             sessionModel.sync()
 
@@ -207,7 +209,7 @@ final class SessionsModelTests: XCTestCase {
             XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [closedEarlier, current])
         }
 
-        /// Protected data became available, but the storage still reads nothing, so the stored list is kept.
+        /// An availability notification while protected data is still unavailable reads and writes nothing.
         func testHeldWritesStayHeldWhenStorageStillReadsNothing() throws {
             let earlier = Self.wholeSecondSession(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", startingAgo: 60, closed: true)
             let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: "stillUnreadableTest", storing: [earlier])
@@ -233,7 +235,9 @@ final class SessionsModelTests: XCTestCase {
             let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
             let notificationCenter = NotificationCenter()
 
-            let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) { .unavailable }
+            let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) {
+                unreadableStorage.isReadable ? .available : .unavailable
+            }
             sessionModel.append(current)
             sessionModel.sync()
 
