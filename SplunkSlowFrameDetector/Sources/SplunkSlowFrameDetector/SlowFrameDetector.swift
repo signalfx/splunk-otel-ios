@@ -62,7 +62,7 @@ public final class SlowFrameDetector: NSObject {
 
     #if os(iOS) || os(tvOS) || os(visionOS)
         /// A helper encapsulating lifecycle observers.
-        private lazy var lifecycleObserver = LifecycleObserver()
+        private let lifecycleObserver = LifecycleObserver()
     #endif
 
     // MARK: - Test-only Properties
@@ -222,12 +222,16 @@ public final class SlowFrameDetector: NSObject {
     #if os(iOS) || os(tvOS) || os(visionOS)
         private func startObservingAppState() {
             appStateObserverTask?.cancel()
+
+            // Take the stream once, before the task starts, so no notification is missed between `add()` and the
+            // task's first read.
+            let lifecycleEvents = lifecycleObserver.stream
             appStateObserverTask = Task { [weak self] in
                 guard let self else {
                     return
                 }
 
-                for await notification in lifecycleObserver.stream {
+                for await notification in lifecycleEvents {
                     switch notification {
                     case .appWillResignActive:
                         await ticker?.pause()
