@@ -208,6 +208,10 @@ public class SplunkRum: ObservableObject {
         // Only after that announcement can a lifecycle change or the refresh job rotate the session
         (agent.currentSession as? DefaultSession)?.startRefreshing()
 
+        // A launch into the background starts the session's background timeout. The state is read only
+        // now, so a lifecycle notification that it leads to finds the installed agent.
+        (agent.currentSession as? DefaultSession)?.startTimeoutIfInstalledInBackground()
+
         return agent
     }
 

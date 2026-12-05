@@ -150,25 +150,4 @@ extension DefaultSession {
         // We will announce that the session closing is done
         resetNotifications.postQueuedOnMainThread()
     }
-
-
-    // MARK: - Length checks
-
-    /// Callers must hold the access queue.
-    private func isSessionTooLong() -> Bool {
-        let sessionLength = Date().timeIntervalSince(currentSession.start)
-        return sessionLength > maxSessionLength
-    }
-
-    /// Callers must hold the access queue.
-    func isInBackgroundTooLong() -> Bool {
-        guard
-            let enterBackground
-        else {
-            return false
-        }
-
-        let timeInBackground = Date().timeIntervalSince(enterBackground)
-        return timeInBackground > sessionTimeout
-    }
 }
