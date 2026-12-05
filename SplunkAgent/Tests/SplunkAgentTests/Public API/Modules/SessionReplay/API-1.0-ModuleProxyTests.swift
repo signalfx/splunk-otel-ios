@@ -21,6 +21,12 @@ import XCTest
 
 final class SessionReplayAPI10ModuleProxyTests: XCTestCase {
 
+    // MARK: - Static constants
+
+    private static let previousSessionId = "0123456789abcdef0123456789abcdef"
+    private static let newSessionId = "fedcba9876543210fedcba9876543210"
+
+
     // MARK: - Private
 
     private let moduleProxy = SessionReplayTestBuilder.buildDefault()
@@ -337,9 +343,32 @@ final class SessionReplayAPI10ModuleProxyTests: XCTestCase {
         // The proxy observes with `queue: nil`, so its handler runs on this thread before
         // `post` returns. No wait is needed, and none should be added: during a wait,
         // agents left running by other tests can post their own session changes.
-        NotificationCenter.default.post(name: DefaultSession.sessionDidResetNotification, object: nil)
+        postDidReset(newSessionId: Self.newSessionId, previousSessionId: Self.previousSessionId)
 
         // There should be processed one request to rotate session in module
         XCTAssertEqual(moduleProxy.newSessionsCount, initialCount + 1)
+    }
+
+    func testSessionCreationAndEndAreNotRotations() {
+        let initialCount = moduleProxy.newSessionsCount
+
+        // A new session, or a rotation after the background timeout, names no previous session
+        postDidReset(newSessionId: Self.newSessionId, previousSessionId: nil)
+
+        // A session that ended without a replacement names no new session
+        postDidReset(newSessionId: nil, previousSessionId: Self.previousSessionId)
+
+        XCTAssertEqual(moduleProxy.newSessionsCount, initialCount)
+    }
+
+
+    // MARK: - Private methods
+
+    private func postDidReset(newSessionId: String?, previousSessionId: String?) {
+        NotificationCenter.default.post(
+            name: DefaultSession.sessionDidResetNotification,
+            object: newSessionId,
+            userInfo: previousSessionId.map { [DefaultSession.previousSessionIdUserInfoKey: $0] }
+        )
     }
 }
