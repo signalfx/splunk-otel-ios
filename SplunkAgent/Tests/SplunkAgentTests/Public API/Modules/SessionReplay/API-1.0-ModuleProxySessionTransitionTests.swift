@@ -171,6 +171,29 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
     }
 
 
+    /// With no other thread calling the module, the session end stops it on the main thread, where the
+    /// session posts the end.
+    func testSessionEndAfterOffMainStartStopsModuleOnMain() {
+        let module = RecordingControlSpy()
+        defer { withExtendedLifetime(module) {} }
+        let hasSession = LockedValue(true)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
+
+        QueueTurns.onOwnQueueBlockingCaller {
+            _ = proxy.start()
+        }
+
+        hasSession.value = false
+        Self.post(.ended("session-a"))
+
+        XCTAssertEqual(module.kinds, [.start, .stop], "The session end did not stop the module.")
+        XCTAssertEqual(module.calls.map(\.isMainThread), [false, true], "The session end did not stop the module on the main thread.")
+        XCTAssertTrue(proxy.isStartHeld, "The next session creation does not restart the requested recording.")
+
+        _ = proxy.stop()
+    }
+
+
     // MARK: - Test support
 
     private static func post(_ transition: SessionTransition) {
