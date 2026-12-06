@@ -204,8 +204,9 @@ extension SessionsModel {
     ///
     /// Before the first unlock after a restart, and while the system prewarms an app, `UserDefaults` reads
     /// nothing, and a write then can replace the stored list. So this run writes nothing until protected data
-    /// is available. If it is available now, nothing is stored and the hold ends at once. Otherwise
-    /// `protectedDataDidBecomeAvailableNotification` ends it, after the stored list is read and merged.
+    /// is available. If it is available now, nothing is stored and the hold ends at once. Otherwise each
+    /// `protectedDataDidBecomeAvailableNotification` checks again, and the hold ends once protected data is
+    /// available, after the stored list is read and merged.
     private func holdWritesUntilStorageIsReadable() {
         lock.withLock {
             isHoldingWrites = true
@@ -217,7 +218,7 @@ extension SessionsModel {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.endHeldWrites(emptyReadMeansNothingStored: false)
+                self?.checkProtectedData(isRetry: false)
             }
         #endif
 
@@ -239,14 +240,14 @@ extension SessionsModel {
 
         switch protectedDataState() {
         case .available:
-            endHeldWrites(emptyReadMeansNothingStored: true)
+            endHeldWrites()
 
         case .unavailable:
-            // The availability notification ends the hold
+            // The next availability notification checks again
             break
 
         case .notYetKnown where isRetry:
-            endHeldWrites(emptyReadMeansNothingStored: true)
+            endHeldWrites()
 
         case .notYetKnown:
             DispatchQueue.main.async { [weak self] in
@@ -257,28 +258,18 @@ extension SessionsModel {
 
     /// Reads the stored list again, merges it with this run's sessions, and writes them.
     ///
-    /// - Parameter emptyReadMeansNothingStored: `true` when protected data is known to be available, so an
-    ///   empty read means that nothing is stored. After the availability notification an empty read is not
-    ///   trusted: writes stay held, and this run writes nothing.
-    private func endHeldWrites(emptyReadMeansNothingStored: Bool) {
+    /// Call it only when protected data is available, or there is none to wait for, so an empty read means that
+    /// nothing is stored. An undecodable list is left for this run's list to replace.
+    private func endHeldWrites() {
         let (observer, mustWrite) = lock.withLock { () -> (NSObjectProtocol?, Bool) in
             guard isHoldingWrites else {
                 return (nil, false)
             }
 
-            switch Self.read(from: storage, forKey: storageKey) {
-            case let .read(stored):
+            if case let .read(stored) = Self.read(from: storage, forKey: storageKey) {
                 storedSessions = Self.merge(stored: stored, current: storedSessions)
                 purgeLocked()
                 hasHeldWrite = true
-
-            case .nothingStored:
-                guard emptyReadMeansNothingStored else {
-                    return (nil, false)
-                }
-
-            case .undecodable:
-                break
             }
 
             isHoldingWrites = false
