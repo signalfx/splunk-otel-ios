@@ -37,8 +37,7 @@ extension DefaultSession {
             return nil
         }
 
-        session.closed = true
-        session.end = timestamp
+        session.close(at: timestamp)
         sessionsModel.update(session)
 
         return session
@@ -49,8 +48,7 @@ extension DefaultSession {
             return
         }
 
-        session.closed = true
-        session.end = timestamp
+        session.close(at: timestamp)
         sessionsModel.update(session)
         sessionsModel.sync()
     }
