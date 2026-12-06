@@ -41,7 +41,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["held:session-1 previous:-", "did:session-1 current:session-1", "created:session-1"]
+            ["created:session-1", "held:session-1 previous:-", "did:session-1 current:session-1"]
         )
     }
 
@@ -52,7 +52,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["held:session-1 previous:-", "did:session-1 current:session-1", "created:session-1"]
+            ["created:session-1", "held:session-1 previous:-", "did:session-1 current:session-1"]
         )
     }
 
@@ -72,7 +72,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["held:session-1 previous:-", "did:session-1 current:session-1", "created:session-1"]
+            ["created:session-1", "held:session-1 previous:-", "did:session-1 current:session-1"]
         )
     }
 
@@ -91,7 +91,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["held:session-1 previous:-", "did:session-1 current:session-1", "created:session-1"]
+            ["created:session-1", "held:session-1 previous:-", "did:session-1 current:session-1"]
         )
     }
 
@@ -119,7 +119,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["held:session-1 previous:-", "did:session-1 current:session-1", "created:session-1"]
+            ["created:session-1", "held:session-1 previous:-", "did:session-1 current:session-1"]
         )
     }
 
@@ -134,13 +134,13 @@ final class SessionNotificationOrderTests: XCTestCase {
         XCTAssertEqual(
             fixture.log.entries,
             [
+                "created:session-1",
                 "held:session-1 previous:-",
                 "did:session-1 current:session-1",
-                "created:session-1",
                 "will:session-1 current:session-1",
+                "rotated:session-1->session-2",
                 "held:session-2 previous:session-1",
-                "did:session-2 previous:session-1 current:session-2",
-                "rotated:session-1->session-2"
+                "did:session-2 previous:session-1 current:session-2"
             ]
         )
     }
@@ -159,11 +159,11 @@ final class SessionNotificationOrderTests: XCTestCase {
         XCTAssertEqual(
             fixture.log.entries,
             [
+                "created:session-1",
                 "held:session-1 previous:-",
                 "did:session-1 current:session-1",
-                "created:session-1",
-                "did:nil previous:session-1 current:nil",
-                "ended:session-1"
+                "ended:session-1",
+                "did:nil previous:session-1 current:nil"
             ]
         )
     }
@@ -180,7 +180,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["held:session-2 previous:-", "did:session-2 current:session-2", "created:session-2"]
+            ["created:session-2", "held:session-2 previous:-", "did:session-2 current:session-2"]
         )
     }
 
@@ -203,9 +203,9 @@ final class SessionNotificationOrderTests: XCTestCase {
                 fixture.log.entries,
                 [
                     "will:session-1 current:session-1",
+                    "rotated:session-1->session-2",
                     "held:session-2 previous:session-1",
-                    "did:session-2 previous:session-1 current:session-2",
-                    "rotated:session-1->session-2"
+                    "did:session-2 previous:session-1 current:session-2"
                 ],
                 "compatibility mode: \(allowBackgroundSessionCreation)"
             )
@@ -226,9 +226,9 @@ final class SessionNotificationOrderTests: XCTestCase {
             fixture.log.entries,
             [
                 "will:session-1 current:session-1",
+                "rotated:nil->session-2",
                 "held:session-2 previous:-",
-                "did:session-2 current:session-2",
-                "rotated:nil->session-2"
+                "did:session-2 current:session-2"
             ]
         )
     }
@@ -236,7 +236,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
     // MARK: - Expiry
 
-    func testBackgroundTimeoutPostsResetsThenEnded() throws {
+    func testBackgroundTimeoutPostsWillEndedThenDid() throws {
         let fixture = try SessionLifecycleFixture(activity: .active)
         fixture.session.activate()
         fixture.enterBackground()
@@ -247,7 +247,7 @@ final class SessionNotificationOrderTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["will:session-1 current:session-1", "did:nil previous:session-1 current:nil", "ended:session-1"]
+            ["will:session-1 current:session-1", "ended:session-1", "did:nil previous:session-1 current:nil"]
         )
 
         fixture.enterForeground()
@@ -257,11 +257,11 @@ final class SessionNotificationOrderTests: XCTestCase {
             fixture.log.entries,
             [
                 "will:session-1 current:session-1",
-                "did:nil previous:session-1 current:nil",
                 "ended:session-1",
+                "did:nil previous:session-1 current:nil",
+                "created:session-2",
                 "held:session-2 previous:-",
-                "did:session-2 current:session-2",
-                "created:session-2"
+                "did:session-2 current:session-2"
             ]
         )
     }
