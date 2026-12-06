@@ -132,7 +132,8 @@ extension DefaultSession {
     /// `isBackgroundTimeout` marks the compatibility-mode rotation after the background timeout.
     ///
     /// The held notifications of the first session are posted first. If an observer of them has already
-    /// replaced the session, this rotation does not happen.
+    /// replaced the session, this rotation does not happen; nor does it after the termination, which can
+    /// come while the will-reset notification is posted on another thread.
     func rotateSession(
         expectedId: String,
         previousSessionId: String?,
@@ -145,7 +146,7 @@ extension DefaultSession {
         // Only the caller that claims the reset posts the will-reset notification, so concurrent
         // or stale rotations and expiries of the same session do not post it again.
         let claimed = synchronized { () -> Bool in
-            guard currentSession?.id == expectedId, willResetSessionId != expectedId else {
+            guard !isTerminating, currentSession?.id == expectedId, willResetSessionId != expectedId else {
                 return false
             }
 
@@ -166,7 +167,9 @@ extension DefaultSession {
                 willResetSessionId = nil
             }
 
-            guard currentSession?.id == expectedId else {
+            // The termination keeps the session current, so the ID check alone cannot see a
+            // termination during the will-reset notification. Nothing opens a session after it.
+            guard !isTerminating, currentSession?.id == expectedId else {
                 return nil
             }
 
@@ -212,7 +215,7 @@ extension DefaultSession {
 
         if isExpiry {
             let claim = synchronized { () -> (isCurrent: Bool, isClaimed: Bool) in
-                guard currentSession?.id == expectedId else {
+                guard !isTerminating, currentSession?.id == expectedId else {
                     return (false, false)
                 }
 
@@ -242,7 +245,8 @@ extension DefaultSession {
                 willResetSessionId = nil
             }
 
-            guard currentSession?.id == expectedId else {
+            // The termination has stored the end and keeps the session current
+            guard !isTerminating, currentSession?.id == expectedId else {
                 return false
             }
 
