@@ -30,4 +30,33 @@ struct SessionItem: Codable, Equatable {
 
     /// Marks this session as explicitly closed.
     var closed: Bool?
+
+    /// The moment when this session was explicitly closed.
+    ///
+    /// This is optional so records created by older agent versions continue to decode. It is also `nil`
+    /// when the session was closed at a time before its start, see ``close(at:)``.
+    var end: Date?
+
+
+    // MARK: - Initialization
+
+    init(id: String, start: Date, closed: Bool? = nil, end: Date? = nil) {
+        self.id = id
+        self.start = start
+        self.closed = closed
+        self.end = end
+    }
+
+
+    // MARK: - Closing
+
+    /// Marks the session closed and stores `timestamp` as its end.
+    ///
+    /// An end before the start, which a device clock set back gives, is not stored. The session would
+    /// otherwise cover no time, and Session Replay data recorded in it would lose its session. The end
+    /// stays unknown, and the session is bounded as a record of an earlier agent version is.
+    mutating func close(at timestamp: Date) {
+        closed = true
+        end = timestamp >= start ? timestamp : nil
+    }
 }

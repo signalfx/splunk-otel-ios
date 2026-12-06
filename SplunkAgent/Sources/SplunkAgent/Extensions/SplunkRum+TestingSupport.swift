@@ -26,6 +26,10 @@ extension SplunkRum {
 
     /// Private method for creating test instances of the agent.
     ///
+    /// The agent's session is created as for an active app. Called on the main thread, the session
+    /// exists when this method returns; called on another thread, it is created when the main queue
+    /// next runs.
+    ///
     /// - Parameters:
     ///   - configuration: A configuration for the initial SDK setup.
     ///   - sessionReplay: An optional Session Replay module to link with the agent.
@@ -53,7 +57,9 @@ extension SplunkRum {
 
         // All main objects configured with custom storage
         let sessionModel = SessionsModel(storage: storage)
-        let session = DefaultSession(sessionsModel: sessionModel)
+
+        // The session sees an active app, whatever the state of the test host
+        let session = DefaultSession(sessionsModel: sessionModel, applicationActivity: { .active })
 
         let userModel = UserModel(storage: storage)
         let user = DefaultUser(userModel: userModel)
@@ -72,8 +78,9 @@ extension SplunkRum {
             sessionSampler: sessionSampler
         )
 
-        // Links the current session with the agent
+        // Links the current session with the agent, then starts it
         (agent.currentSession as? DefaultSession)?.owner = agent
+        (agent.currentSession as? DefaultSession)?.activate()
 
         if let sessionReplay {
             agent.sessionReplayProxy = sessionReplay

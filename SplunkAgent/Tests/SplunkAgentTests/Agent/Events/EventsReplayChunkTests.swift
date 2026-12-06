@@ -314,12 +314,15 @@ final class EventsReplayChunkTests: XCTestCase {
         // Building the event manager registers its tracer provider globally
         restoreOpenTelemetryGlobalsAtTeardown()
 
-        let sessionsModel = SessionsModel(
-            storage: storage,
-            notificationCenter: NotificationCenter(),
-            protectedDataState: protectedDataState
+        let sessionsModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter(), protectedDataState: protectedDataState)
+
+        // As at a launch with the default `allowBackgroundSessionCreation` (`true`): activation creates the session
+        let session = DefaultSession(
+            sessionsModel: sessionsModel,
+            allowBackgroundSessionCreation: true,
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
         )
-        let session = DefaultSession(sessionsModel: sessionsModel)
         let configuration = try ConfigurationTestBuilder.buildDefault()
         let agent = try AgentTestBuilder.build(with: configuration, session: session)
         stopAtTeardown(agent)
@@ -344,17 +347,12 @@ final class EventsReplayChunkTests: XCTestCase {
         return Fixture(agent: agent, session: session, module: module, eventManager: eventManager)
     }
 
-    /// An earlier session, two minutes old, whose lookup window ends at the given time since 1970.
+    /// An earlier session, two minutes old, whose stored end bounds its window at the given time since 1970.
     private func makeSessionWindowFixture(endingAt windowEnd: TimeInterval) throws -> Fixture {
         let sessionStart = Date().addingTimeInterval(-120)
-        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: sessionStart)])
+        let earlier = SessionItem(id: Self.earlierSessionId, start: sessionStart, closed: true, end: Date(timeIntervalSince1970: windowEnd))
 
-        // `DefaultSession.session(for:)` accepts a session while start + length + refresh + tolerance > time
-        let session = fixture.session
-        let slack = session.sessionRefreshInterval + DefaultSession.refreshTolerance
-        session.testMaxSessionLength = Date(timeIntervalSince1970: windowEnd).timeIntervalSince(sessionStart) - slack
-
-        return fixture
+        return try makeFixture(storedSessions: [earlier])
     }
 
     /// Publishes a chunk straight to the event manager and returns its answer to the module.
