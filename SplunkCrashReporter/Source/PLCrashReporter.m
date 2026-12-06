@@ -805,9 +805,11 @@ static plcrash_error_t plcr_live_report_callback (plcrash_async_thread_state_t *
     plcrash_log_writer_init(&writer, _applicationIdentifier, _applicationVersion, _applicationMarketingVersion, [self mapToAsyncSymbolicationStrategy: _config.symbolicationStrategy], true);
     plcrash_async_file_init(&file, fd, _config.maxReportBytes);
 
-    /* Set custom data, if already set before enabling */
-    if (self.customData != nil) {
-        plcrash_log_writer_set_custom_data(&writer, self.customData);
+    /* Set custom data, if already set before enabling. Read the property once, so the check and the copy
+     * use the same data. */
+    NSData *customData = self.customData;
+    if (customData != nil) {
+        plcrash_log_writer_set_custom_data(&writer, customData);
     }
     
     if (exception != nil)
