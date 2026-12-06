@@ -279,8 +279,9 @@ extension SessionReplay {
     ///
     /// The session posts its creation on the main thread, so a held start runs there, unless a
     /// `start()` or `stop()` call on another thread is calling the module: then that thread makes
-    /// the start after its own calls. A start that is not held needs no start call: the app did not ask to record, or a `start()` call
-    /// that found this session has already started the module.
+    /// the start after its own calls (see `changeRecording(waitsForOtherThread:_:)` for the race this
+    /// widens off the main thread). A start that is not held needs no start call: the app did not ask
+    /// to record, or a `start()` call that found this session has already started the module.
     ///
     /// The recording module pauses itself when the app enters the background and resumes when the
     /// app returns to the foreground, and the stop at a session end does not cancel that. So when
