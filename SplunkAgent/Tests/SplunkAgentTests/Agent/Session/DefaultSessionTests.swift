@@ -101,15 +101,23 @@ final class DefaultSessionTests: XCTestCase {
         var retrievedSessionId = defaultSession.sessionId(for: Date())
         XCTAssertEqual(retrievedSessionId, resumedSessionId)
 
-        simulateMainThreadWait(duration: 6)
+        // The refresh timer runs on this thread and rotates the session some time after the maximum session
+        // length. Wait for the rotation itself, as a fixed wait fails when this thread stalls for a few
+        // seconds during the rotation (while it writes the sessions, for instance).
+        let hasRotated = waitOnMainThread {
+            defaultSession.currentSessionId != resumedSessionId
+        }
+        XCTAssertTrue(hasRotated, "The session was not rotated.")
+
+        // The second session is the last one this test looks at, so no third session may follow it
+        defaultSession.refreshJob?.suspend()
 
         // After exceeding the maximum session length, we should get a new ID
         lastSessionItem = defaultSession.currentSessionItem
         lastSessionId = lastSessionItem.id
 
-        retrievedSessionId = defaultSession.sessionId(for: Date())
         XCTAssertNotEqual(lastSessionId, resumedSessionId)
-        XCTAssertEqual(retrievedSessionId, lastSessionId)
+        XCTAssertEqual(defaultSession.sessionId(for: lastSessionItem.start + 0.5), lastSessionId)
 
         // If we have no session in that period we should get `nil`
         let oneWeekInterval: TimeInterval = 7 * 24 * 60 * 60
@@ -169,6 +177,41 @@ final class DefaultSessionTests: XCTestCase {
 
         session.startRefreshing()
         XCTAssertEqual(session.refreshJob?.tolerance, DefaultSession.refreshTolerance)
+    }
+
+    /// A date that is not a finite time, or is far outside any session, belongs to no session.
+    func testSessionIdForNonfiniteOrOutOfRangeDateIsNil() throws {
+        let defaultSession = try DefaultSessionTestBuilder.build(named: "nonfiniteDateLookupTest")
+        let dates = [
+            Date(timeIntervalSince1970: .infinity),
+            Date(timeIntervalSince1970: -.infinity),
+            Date(timeIntervalSince1970: .nan),
+            Date(timeIntervalSince1970: 1e16),
+            Date(timeIntervalSince1970: -1e16)
+        ]
+
+        for date in dates {
+            XCTAssertNil(defaultSession.sessionId(for: date), "Seconds since 1970: \(date.timeIntervalSince1970)")
+        }
+    }
+
+    /// A time in the same millisecond as a session's start, but before it, belongs to the previous session.
+    func testSessionIdKeepsFullPrecisionAtSessionStart() throws {
+        let startMs = ((Date().timeIntervalSince1970 - 60) * 1_000).rounded(.down)
+        let previous = SessionItem(
+            id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            start: Date(timeIntervalSince1970: (startMs - 60_000) / 1_000),
+            closed: true
+        )
+        let next = SessionItem(
+            id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            start: Date(timeIntervalSince1970: (startMs + 0.6) / 1_000),
+            closed: true
+        )
+        let defaultSession = try DefaultSessionTestBuilder.build(named: "fullPrecisionLookupTest", storedSessions: [previous, next])
+
+        XCTAssertEqual(defaultSession.sessionId(for: Date(timeIntervalSince1970: (startMs + 0.3) / 1_000)), previous.id)
+        XCTAssertEqual(defaultSession.sessionId(for: Date(timeIntervalSince1970: (startMs + 0.9) / 1_000)), next.id)
     }
 
     /// Test whether next application launch creates a new session.
