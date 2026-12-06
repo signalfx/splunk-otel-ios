@@ -45,6 +45,13 @@ class SessionsModel {
     /// An array of all available sessions in this instance.
     var sessions: [SessionItem] = []
 
+    /// Whether the initializer read and decoded a stored session list.
+    ///
+    /// It is `false` when nothing was stored, or the stored list could not be decoded. Nothing is stored
+    /// at the first run, and also while the storage cannot be read yet, as `UserDefaults` before the first
+    /// unlock after a restart. Then ``sessions`` holds no earlier sessions, even if earlier sessions existed.
+    let didReadStoredSessions: Bool
+
 
     // MARK: - Initialization
 
@@ -58,7 +65,9 @@ class SessionsModel {
         self.storage = storage
 
         // Adds previously cached data
-        sessions = read()
+        let storedSessions = Self.read(from: storage, forKey: named, logger: logger)
+        sessions = storedSessions ?? []
+        didReadStoredSessions = storedSessions != nil
     }
 }
 
@@ -90,20 +99,25 @@ extension SessionsModel {
 
     /// Reads model data from cache.
     ///
-    /// A decode failure is logged and yields an empty history. The whole array is stored under one
-    /// key, so the bad value stays there until the next save replaces it.
-    private func read() -> [SessionItem] {
+    /// A decode failure is logged and yields `nil`, as does a missing value. The whole array is stored
+    /// under one key, so the bad value stays there until the next save replaces it.
+    ///
+    /// - Parameters:
+    ///   - storage: The storage to read from.
+    ///   - key: The key of the stored session list.
+    ///   - logger: The logger for a decode failure.
+    ///
+    /// - Returns: The stored sessions, or `nil` when none could be read.
+    private static func read(from storage: KeyValueStorage, forKey key: String, logger: DefaultLogAgent) -> [SessionItem]? {
         do {
-            let cachedSessions: [SessionItem]? = try storage.read(forKey: storageKey)
-
-            return cachedSessions ?? []
+            return try storage.read(forKey: key)
         }
         catch {
             logger.log(level: .error) {
                 "Could not decode stored sessions, so session history starts empty: \(error)"
             }
 
-            return []
+            return nil
         }
     }
 
