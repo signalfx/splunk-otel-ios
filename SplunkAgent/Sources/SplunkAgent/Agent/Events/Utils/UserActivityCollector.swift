@@ -109,6 +109,19 @@ final class UserActivityCollector {
         }
     }
 
+    /// Removes the timestamps strictly after `startMs` and strictly before `endMs`.
+    ///
+    /// Use it for a segment that is never sent. The module ends a segment and starts the next one at the same
+    /// instant, and ``flush(startMs:endMs:)`` includes both bounds, so a timestamp on a bound can still be sent
+    /// with the neighboring segment. Only the timestamps inside the bounds belong to this segment alone.
+    func discardTimestamps(after startMs: Int, before endMs: Int) {
+        lock.withLock {
+            timestamps.removeAll {
+                $0 > startMs && $0 < endMs
+            }
+        }
+    }
+
     /// Re-inserts timestamps that were previously flushed but whose segment
     /// failed to send.
     ///
