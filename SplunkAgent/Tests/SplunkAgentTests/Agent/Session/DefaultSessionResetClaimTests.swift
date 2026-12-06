@@ -201,4 +201,37 @@ extension DefaultSessionTests {
         XCTAssertEqual(willResetCounts[second]?.value, 1)
         XCTAssertNil(session.currentSessionId)
     }
+
+    // MARK: - Expiry of a session that is not current
+
+    /// An expiry that names a session other than the current one ends nothing and posts nothing.
+    func testExpiryOfOtherSessionChangesNothing() {
+        let center = NotificationCenter()
+        let fixture = makeFixture(activity: .active, notificationCenter: center)
+        fixture.session.activate()
+        let resets = observeResets(of: fixture.session, in: center)
+        defer { resets.stop() }
+
+        fixture.session.endSession(expectedId: "not-the-current-session", at: fixture.clock.now, isExpiry: true)
+
+        XCTAssertEqual(fixture.session.currentSessionId, "session-1")
+        XCTAssertEqual(fixture.model.sessions.map(\.id), ["session-1"])
+        XCTAssertTrue(resets.events.isEmpty)
+    }
+
+    /// An expiry that runs after the termination notification leaves the session open, as the
+    /// termination keeps it for the data the app still sends.
+    func testExpiryWhileTerminatingChangesNothing() {
+        let center = NotificationCenter()
+        let fixture = makeFixture(activity: .active, notificationCenter: center)
+        fixture.session.activate()
+        center.post(name: UIApplication.willTerminateNotification, object: nil)
+        let resets = observeResets(of: fixture.session, in: center)
+        defer { resets.stop() }
+
+        fixture.session.endSession(expectedId: "session-1", at: fixture.clock.now, isExpiry: true)
+
+        XCTAssertEqual(fixture.session.currentSessionId, "session-1")
+        XCTAssertTrue(resets.events.isEmpty)
+    }
 }

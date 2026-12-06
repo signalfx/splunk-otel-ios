@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import CiscoLogger
 import Foundation
 import OpenTelemetryApi
 import OpenTelemetrySdk
@@ -49,6 +50,32 @@ struct SessionlessCustomEventTests {
         let event = makeCustomEvent(sessionId: Self.sessionId)
 
         #expect(event.sessionId == Self.sessionId)
+    }
+
+    /// The event logs that it has no session, to a log pool that only this test reads.
+    ///
+    /// The event logs as it is created, and a new logger learns the settings of a new pool
+    /// asynchronously, so the test gives the event a logger that has already reached the processor.
+    @Test
+    func customEventNoSessionIsLogged() async {
+        let poolName = PackageIdentifier.instance(named: "sessionlessCustomEventTest-\(UUID().uuidString)")
+        let destination = RecordingLogDestination()
+        let processor = await DefaultLogProcessor(
+            poolName: poolName,
+            subsystem: PackageIdentifier.default,
+            destinations: [destination]
+        )
+        .verbosity(.verbose)
+        let logger = await DefaultLogAgent(poolName: poolName, category: "CustomTrackingDataEvent")
+        let isReady = await destination.waitUntilReceiving(from: logger)
+        #expect(isReady)
+
+        _ = makeCustomEvent(sessionId: nil, logger: logger)
+
+        #expect(await destination.waitForMessage(containing: "has no current session"))
+
+        // Keeps the processor registered until the message has arrived
+        withExtendedLifetime(processor) {}
     }
 
 
@@ -93,11 +120,15 @@ struct SessionlessCustomEventTests {
 
     // MARK: - Helpers
 
-    private func makeCustomEvent(sessionId: String?) -> CustomTrackingDataEvent {
+    private func makeCustomEvent(
+        sessionId: String?,
+        logger: DefaultLogAgent = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CustomTrackingDataEvent")
+    ) -> CustomTrackingDataEvent {
         CustomTrackingDataEvent(
             metadata: CustomTrackingMetadata(),
             data: CustomTrackingData(name: "purchase", component: "custom", attributes: [:]),
-            sessionId: sessionId
+            sessionId: sessionId,
+            logger: logger
         )
     }
 
