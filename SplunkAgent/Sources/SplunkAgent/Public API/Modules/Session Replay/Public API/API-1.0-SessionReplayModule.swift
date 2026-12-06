@@ -68,8 +68,9 @@ public protocol SessionReplayModule: ObservableObject {
     /// that moment, on that thread before the call returns.
     ///
     /// Called from a Session Replay status observer while the module is still starting or stopping,
-    /// this method returns first, and its request reaches the module after the module's current call
-    /// and any calls already queued before it.
+    /// or on the main thread while another thread is calling the module, this method returns first,
+    /// and its request reaches the module after the module's current call and any calls already
+    /// queued before it.
     ///
     /// - Returns: The ``SessionReplayModule`` instance for chaining further configurations.
     @discardableResult
@@ -87,8 +88,9 @@ public protocol SessionReplayModule: ObservableObject {
     /// returns. It also cancels a request that ``start()`` held while there was no session.
     ///
     /// Called from a Session Replay status observer while the module is still starting or stopping,
-    /// this method returns first, and its request reaches the module after the module's current call
-    /// and any calls already queued before it.
+    /// or on the main thread while another thread is calling the module, this method returns first,
+    /// and its request reaches the module after the module's current call and any calls already
+    /// queued before it.
     ///
     /// - Returns: The ``SessionReplayModule`` instance for chaining further configurations.
     @discardableResult
