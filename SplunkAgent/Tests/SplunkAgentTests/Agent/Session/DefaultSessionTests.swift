@@ -101,15 +101,23 @@ final class DefaultSessionTests: XCTestCase {
         var retrievedSessionId = defaultSession.sessionId(for: Date())
         XCTAssertEqual(retrievedSessionId, resumedSessionId)
 
-        simulateMainThreadWait(duration: 6)
+        // The refresh timer runs on this thread and rotates the session some time after the maximum session
+        // length. Wait for the rotation itself, as a fixed wait fails when this thread stalls for a few
+        // seconds during the rotation (while it writes the sessions, for instance).
+        let hasRotated = waitOnMainThread {
+            defaultSession.currentSessionId != resumedSessionId
+        }
+        XCTAssertTrue(hasRotated, "The session was not rotated.")
+
+        // The second session is the last one this test looks at, so no third session may follow it
+        defaultSession.refreshJob?.suspend()
 
         // After exceeding the maximum session length, we should get a new ID
         lastSessionItem = defaultSession.currentSessionItem
         lastSessionId = lastSessionItem.id
 
-        retrievedSessionId = defaultSession.sessionId(for: Date())
         XCTAssertNotEqual(lastSessionId, resumedSessionId)
-        XCTAssertEqual(retrievedSessionId, lastSessionId)
+        XCTAssertEqual(defaultSession.sessionId(for: lastSessionItem.start + 0.5), lastSessionId)
 
         // If we have no session in that period we should get `nil`
         let oneWeekInterval: TimeInterval = 7 * 24 * 60 * 60
