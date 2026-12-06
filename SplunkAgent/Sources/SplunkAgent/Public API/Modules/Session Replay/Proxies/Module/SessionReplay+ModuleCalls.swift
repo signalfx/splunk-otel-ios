@@ -1,0 +1,132 @@
+//
+/*
+Copyright 2026 Splunk Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+import Foundation
+
+extension SessionReplay {
+
+    // MARK: - Module calls
+
+    /// A call to the module that the proxy decides under `recordingLock` and makes outside it.
+    enum ModuleCall: Equatable {
+
+        /// Calls the module's `start()`.
+        case start
+
+        /// Calls the module's `stop()`.
+        case stop
+
+        /// Ends the current data chunk and begins a new one, so a chunk belongs to exactly one session.
+        ///
+        /// `startNewDataChunk()` is the only cut point the recording module exposes. The recording
+        /// module has no API to split a finished chunk.
+        case cut
+    }
+
+    /// Decides module calls under `recordingLock`, then makes them outside it, one caller at a time.
+    ///
+    /// `decide` updates the recording state and queues module calls in `pendingModuleCalls`. The
+    /// module posts its status changes synchronously, so an observer can call `start()` or `stop()`
+    /// again from inside a module call. Such a call on the same thread only decides and queues its
+    /// calls, and returns: the outer caller makes them after the module call in progress, in first in,
+    /// first out order, so calls queued earlier run first.
+    ///
+    /// When another thread makes module calls, a caller that waits for its turn waits until no thread
+    /// makes them, then decides and makes its calls itself. So `start()` and `stop()` call the module on
+    /// the caller's thread before they return, and the session check and the module calls that depend
+    /// on it stay one step. A caller that does not wait decides and queues its calls, and returns: the
+    /// other thread makes them after the calls queued before them. The session's transition handlers
+    /// do not wait. They run on the main thread, and the module call in progress can wait for the main
+    /// thread, for example in an app's status observer that calls `DispatchQueue.main.sync`.
+    ///
+    /// Either way the calls are decided under `recordingLock` and run from one queue, first in, first
+    /// out, by one thread at a time, so they run in the order they were decided, never overlap, and
+    /// none is lost: the thread that makes them checks the queue under the lock before it stops.
+    ///
+    /// - Parameters:
+    ///   - waitsForOtherThread: Whether to wait while another thread makes module calls, instead of
+    ///     leaving the calls to it.
+    ///   - decide: Runs under `recordingLock`.
+    func changeRecording(waitsForOtherThread: Bool = true, _ decide: () -> Void) {
+        recordingLock.lock()
+        defer {
+            recordingLock.unlock()
+        }
+
+        if let moduleCallThread {
+            let isCurrentThread = pthread_equal(moduleCallThread, pthread_self()) != 0
+
+            if isCurrentThread || !waitsForOtherThread {
+                decide()
+
+                return
+            }
+        }
+
+        while moduleCallThread != nil {
+            recordingLock.wait()
+        }
+
+        decide()
+        moduleCallThread = pthread_self()
+
+        while !pendingModuleCalls.isEmpty {
+            let call = pendingModuleCalls.removeFirst()
+
+            recordingLock.unlock()
+            make(call)
+            recordingLock.lock()
+
+            count(call)
+        }
+
+        moduleCallThread = nil
+        recordingLock.broadcast()
+    }
+
+    /// Makes one module call.
+    ///
+    /// Callers do not hold `recordingLock`.
+    private func make(_ call: ModuleCall) {
+        switch call {
+        case .start:
+            recordingControl.startRecording()
+
+        case .stop:
+            recordingControl.stopRecording()
+
+        case .cut:
+            recordingControl.startNextDataChunk()
+        }
+    }
+
+    /// Counts a module call for unit tests.
+    ///
+    /// Callers hold `recordingLock`.
+    private func count(_ call: ModuleCall) {
+        switch call {
+        case .start:
+            startOperationsCount += 1
+
+        case .stop:
+            stopOperationsCount += 1
+
+        case .cut:
+            cutOperationsCount += 1
+        }
+    }
+}
