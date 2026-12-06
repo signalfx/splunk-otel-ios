@@ -33,10 +33,11 @@ final class SessionReplayTestBuilder {
     /// With `recordingControl`, the proxy makes its start, stop and cut calls there instead. The
     /// caller keeps it alive, as the proxy does not.
     static func buildDefault(
-        recordingControl: (any SessionReplayRecordingControl)? = nil
+        recordingControl: (any SessionReplayRecordingControl)? = nil,
+        hasCurrentSession: @escaping () -> Bool = { true }
     ) -> SplunkAgent.SessionReplay {
         let module = CiscoSessionReplay.SessionReplay.instance
-        return SessionReplay(for: module, recordingControl: recordingControl)
+        return SessionReplay(for: module, hasCurrentSession: hasCurrentSession, recordingControl: recordingControl)
     }
 
 
