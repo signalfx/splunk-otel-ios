@@ -244,12 +244,17 @@ extension SessionReplay {
 
     /// Stops the module at a session end, and holds a requested recording for the next session.
     ///
+    /// The stop is skipped when the module does not record, so an idle module does not log that it
+    /// is already stopped at every session end. In Session Replay 2.0.0, `stop()` on a module that
+    /// does not record, paused in the background included, only clears the flag that its `start()`
+    /// and `stop()` log messages read: it does not cancel the resume at the return to the foreground.
+    ///
     /// The session posts its transitions on the main thread. A module call in progress on another
     /// thread can wait for the main thread, so the handlers of the transitions queue their calls
     /// behind it instead of waiting (see `changeRecording(waitsForOtherThread:_:)`).
     func stopRecordingAtSessionEnd() {
         changeRecording(waitsForOtherThread: false) {
-            pendingModuleCalls.append(.stop)
+            pendingModuleCalls.append(.stopIfRecording)
             stoppedForSessionEnd = true
             isStartHeld = recordingRequested
         }
@@ -272,12 +277,20 @@ extension SessionReplay {
     /// Starts a held recording for a session that was just created.
     ///
     /// The session posts its creation on the main thread, so a held start runs there. A start
-    /// that is not held needs no call: the app did not ask to record, or a `start()` call that
-    /// found this session has already started the module.
+    /// that is not held needs no start call: the app did not ask to record, or a `start()` call
+    /// that found this session has already started the module.
+    ///
+    /// The recording module pauses itself when the app enters the background and resumes when the
+    /// app returns to the foreground, and the stop at a session end does not cancel that. So when
+    /// the app did not ask to record, a creation after a session end stops the module if it
+    /// resumed by itself.
     func recordNewSession() {
         changeRecording(waitsForOtherThread: false) {
             guard isStartHeld else {
-                stoppedForSessionEnd = false
+                if stoppedForSessionEnd {
+                    stoppedForSessionEnd = false
+                    pendingModuleCalls.append(.stopIfRecording)
+                }
 
                 return
             }
