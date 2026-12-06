@@ -35,7 +35,7 @@ struct CustomTrackingDataEvent: AgentEvent {
     var attributes: [String: SplunkCommon.EventAttributeValue]?
     var body: SplunkCommon.EventAttributeValue?
 
-    private let internalLogger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CustomTrackingDataEvent")
+    private let internalLogger: DefaultLogAgent
 
 
     // MARK: - Initialization
@@ -44,7 +44,16 @@ struct CustomTrackingDataEvent: AgentEvent {
     ///
     /// With no current session, `sessionId` is set to `noSessionId`, so the
     /// event is dropped rather than taking a session created before it is converted to a span.
-    init(metadata: CustomTrackingMetadata, data: CustomTrackingData, sessionId: String?) {
+    ///
+    /// `logger` is the logger of the event: a test gives one that writes to a log pool of its own, so that it
+    /// reads only its own messages.
+    init(
+        metadata: CustomTrackingMetadata,
+        data: CustomTrackingData,
+        sessionId: String?,
+        logger: DefaultLogAgent = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CustomTrackingDataEvent")
+    ) {
+        internalLogger = logger
         domain = "data"
         name = data.name
         instrumentationScope = "com.splunk.rum.customtracking"
