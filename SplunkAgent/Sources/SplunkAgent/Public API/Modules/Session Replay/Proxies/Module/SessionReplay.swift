@@ -234,7 +234,8 @@ extension SessionReplay {
                 // chunk in the new one.
                 //
                 // `startNewDataChunk()` does not change the module's recording status, so the user
-                // activity collector is not reset.
+                // activity collector is not reset. A stop and start, as the held start after a session
+                // end makes, would reset it before the closed chunk's activity is sent.
                 cutRecordingAtSessionRotation()
             }
         }
@@ -276,8 +277,9 @@ extension SessionReplay {
 
     /// Starts a held recording for a session that was just created.
     ///
-    /// The session posts its creation on the main thread, so a held start runs there. A start
-    /// that is not held needs no start call: the app did not ask to record, or a `start()` call
+    /// The session posts its creation on the main thread, so a held start runs there, unless a
+    /// `start()` or `stop()` call on another thread is calling the module: then that thread makes
+    /// the start after its own calls. A start that is not held needs no start call: the app did not ask to record, or a `start()` call
     /// that found this session has already started the module.
     ///
     /// The recording module pauses itself when the app enters the background and resumes when the
@@ -310,9 +312,10 @@ extension SessionReplay {
     /// app returns to the foreground, and the stop at a session end does not cancel that. After a
     /// session ends in the background, the module can therefore record before the next session
     /// exists. No session covers the start of that data chunk, so the agent does not send it, and the
-    /// module keeps it and offers it again at the next launch (see `DefaultEventManager`). Cutting it
-    /// here starts the next chunk in the new session. `startNewDataChunk()` does nothing when the
-    /// module is not recording.
+    /// module keeps it and offers it again at the next launch (see `DefaultEventManager`). Stopping
+    /// the module here closes that chunk, and the start opens a new one in the new session. Unlike
+    /// `startNewDataChunk()`, the module's `start()` asks for a fresh snapshot, so the new chunk has
+    /// its first frame even on a screen that does not change.
     ///
     /// Callers hold `recordingLock`, inside `changeRecording(waitsForOtherThread:_:)`.
     func startModuleForCurrentSessionLocked() {
@@ -320,7 +323,7 @@ extension SessionReplay {
 
         if stoppedForSessionEnd {
             stoppedForSessionEnd = false
-            pendingModuleCalls.append(.cut)
+            pendingModuleCalls.append(.stopIfRecording)
         }
 
         pendingModuleCalls.append(.start)
