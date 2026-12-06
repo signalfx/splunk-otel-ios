@@ -19,9 +19,13 @@ internal import CiscoLogger
 import Foundation
 internal import SplunkCommon
 
+#if os(iOS) || os(tvOS) || os(visionOS)
+    import UIKit
+#endif
+
 /// Stores and manages available sessions.
 ///
-/// Every read and change of the session list goes through one lock.
+/// Every read and change of the session list, including a merge with the stored list, goes through one lock.
 /// Writes to storage happen outside the lock: `UserDefaults` posts `didChangeNotification` before `set`
 /// returns, and an observer of it can read the session list, as `Session.sessionId(for:)` does.
 class SessionsModel {
@@ -43,17 +47,27 @@ class SessionsModel {
     let storageKey: String
     private let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
 
-    /// Guards the session list and the write state.
+    /// Guards the session list, the held-write state and the write state.
     private let lock = NSLock()
 
     /// The session list, read and written only under ``lock``.
-    private var storedSessions: [SessionItem] = []
+    private var storedSessions: [SessionItem]
+
+    /// Whether writes wait until the stored list can be read, after the initializer read nothing.
+    private var isHoldingWrites = false
+
+    /// Whether a write was asked for while writes were held.
+    private var hasHeldWrite = false
 
     /// Whether the list changed since a writer last took it to write.
     private var hasPendingWrite = false
 
     /// Whether a thread is writing the list; that thread also writes the lists asked for meanwhile.
     private var isWriting = false
+
+    private let notificationCenter: NotificationCenter
+    private let protectedDataState: () -> ProtectedDataState
+    private var protectedDataObserver: NSObjectProtocol?
 
 
     // MARK: - Public
@@ -68,6 +82,14 @@ class SessionsModel {
         }
     }
 
+    /// Whether the initializer read and decoded a stored session list.
+    ///
+    /// It is `false` when nothing was stored, or the stored list could not be decoded. Nothing is stored
+    /// at the first run, and also while the storage cannot be read yet, as `UserDefaults` before the first
+    /// unlock after a restart. Then ``sessions`` holds no earlier sessions at launch, even if earlier sessions
+    /// existed; they are merged in later, if the list can be read later in this run.
+    let didReadStoredSessions: Bool
+
 
     // MARK: - Initialization
 
@@ -76,12 +98,47 @@ class SessionsModel {
     /// - Parameters:
     ///   - named: The `String` with name of this session list.
     ///   - storage: Instance of key-value storage for data persistence.
-    init(named: String = "sessions", storage: KeyValueStorage = UserDefaultsStorage()) {
+    ///   - notificationCenter: The center that posts `protectedDataDidBecomeAvailableNotification`.
+    ///   - protectedDataState: Reads whether protected data is available; called on the main thread.
+    init(
+        named: String = "sessions",
+        storage: KeyValueStorage = UserDefaultsStorage(),
+        notificationCenter: NotificationCenter = .default,
+        protectedDataState: @escaping () -> ProtectedDataState = ProtectedDataState.current
+    ) {
         storageKey = named
         self.storage = storage
+        self.notificationCenter = notificationCenter
+        self.protectedDataState = protectedDataState
 
         // Adds previously cached data
-        storedSessions = read()
+        let storedList = Self.read(from: storage, forKey: named)
+
+        switch storedList {
+        case let .read(sessions):
+            storedSessions = sessions
+            didReadStoredSessions = true
+
+        case .nothingStored:
+            storedSessions = []
+            didReadStoredSessions = false
+            holdWritesUntilStorageIsReadable()
+
+        case let .undecodable(error):
+            // The stored value is there but never decodes, so the next save replaces it
+            storedSessions = []
+            didReadStoredSessions = false
+
+            logger.log(level: .error) {
+                "Could not decode stored sessions, so session history starts empty: \(error)"
+            }
+        }
+    }
+
+    deinit {
+        if let protectedDataObserver {
+            notificationCenter.removeObserver(protectedDataObserver)
+        }
     }
 }
 
@@ -111,11 +168,18 @@ extension SessionsModel {
 
     /// Saves actual state into permanent cache.
     ///
+    /// While writes are held, it only records that a write is due (see ``holdWritesUntilStorageIsReadable()``).
     /// While another thread writes, that thread also writes this change, after its current write, and this
     /// call returns at once (see ``writePendingLists()``).
     func sync() {
         let mustWrite = lock.withLock {
-            requestWriteLocked()
+            guard !isHoldingWrites else {
+                hasHeldWrite = true
+
+                return false
+            }
+
+            return requestWriteLocked()
         }
 
         if mustWrite {
@@ -134,26 +198,102 @@ extension SessionsModel {
 
 extension SessionsModel {
 
-    // MARK: - Storage utils
+    // MARK: - Held writes
 
-    /// Reads model data from cache.
+    /// Holds writes after the initializer read nothing, until it is known whether a list is stored.
     ///
-    /// A decode failure is logged and yields an empty history. The whole array is stored under one
-    /// key, so the bad value stays there until the next save replaces it.
-    private func read() -> [SessionItem] {
-        do {
-            let cachedSessions: [SessionItem]? = try storage.read(forKey: storageKey)
-
-            return cachedSessions ?? []
+    /// Before the first unlock after a restart, and while the system prewarms an app, `UserDefaults` reads
+    /// nothing, and a write then can replace the stored list. So this run writes nothing until protected data
+    /// is available. If it is available now, nothing is stored and the hold ends at once. Otherwise each
+    /// `protectedDataDidBecomeAvailableNotification` checks again, and the hold ends once protected data is
+    /// available, after the stored list is read and merged.
+    private func holdWritesUntilStorageIsReadable() {
+        lock.withLock {
+            isHoldingWrites = true
         }
-        catch {
-            logger.log(level: .error) {
-                "Could not decode stored sessions, so session history starts empty: \(error)"
+
+        #if os(iOS) || os(tvOS) || os(visionOS)
+            protectedDataObserver = notificationCenter.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.checkProtectedData(isRetry: false)
+            }
+        #endif
+
+        checkProtectedData(isRetry: false)
+    }
+
+    /// Ends the hold if protected data is available, reading the state on the main thread.
+    ///
+    /// Before the application object exists, as in a SwiftUI `App.init`, it reads again after one turn of the
+    /// main queue; if there is still no application object then, this is not a UIKit app.
+    private func checkProtectedData(isRetry: Bool) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.checkProtectedData(isRetry: isRetry)
             }
 
-            return []
+            return
+        }
+
+        switch protectedDataState() {
+        case .available:
+            endHeldWrites()
+
+        case .unavailable:
+            // The next availability notification checks again
+            break
+
+        case .notYetKnown where isRetry:
+            endHeldWrites()
+
+        case .notYetKnown:
+            DispatchQueue.main.async { [weak self] in
+                self?.checkProtectedData(isRetry: true)
+            }
         }
     }
+
+    /// Reads the stored list again, merges it with this run's sessions, and writes them.
+    ///
+    /// Call it only when protected data is available, or there is none to wait for, so an empty read means that
+    /// nothing is stored. An undecodable list is left for this run's list to replace.
+    private func endHeldWrites() {
+        let (observer, mustWrite) = lock.withLock { () -> (NSObjectProtocol?, Bool) in
+            guard isHoldingWrites else {
+                return (nil, false)
+            }
+
+            if case let .read(stored) = Self.read(from: storage, forKey: storageKey) {
+                storedSessions = Self.merge(stored: stored, current: storedSessions)
+                purgeLocked()
+                hasHeldWrite = true
+            }
+
+            isHoldingWrites = false
+
+            let observer = protectedDataObserver
+            protectedDataObserver = nil
+
+            return (observer, hasHeldWrite && requestWriteLocked())
+        }
+
+        if let observer {
+            notificationCenter.removeObserver(observer)
+        }
+
+        if mustWrite {
+            writePendingLists()
+        }
+    }
+}
+
+
+extension SessionsModel {
+
+    // MARK: - Storage utils
 
     /// Records that the list must be written, and returns whether the caller must then call
     /// ``writePendingLists()``, as no other thread is writing; call it under ``lock``.
