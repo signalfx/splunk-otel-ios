@@ -31,7 +31,7 @@ extension DefaultSession {
         #if os(iOS) || os(tvOS) || os(visionOS)
             applicationActivity(
                 onMainThread: Thread.isMainThread,
-                sharedApplication: createdSharedApplication
+                sharedApplicationState: createdSharedApplicationState
             )
         #else
             .active
@@ -40,27 +40,18 @@ extension DefaultSession {
 
     #if os(iOS) || os(tvOS) || os(visionOS)
 
-        /// Maps the state of `sharedApplication()`, which is called only when `onMainThread` is `true`.
+        /// Maps the state that `sharedApplicationState()` reads, which is called only when `onMainThread` is `true`.
+        ///
+        /// No application object yet, so no state, is `.unknown`.
         static func applicationActivity(
             onMainThread: Bool,
-            sharedApplication: () -> UIApplication?
+            sharedApplicationState: () -> UIApplication.State?
         ) -> ApplicationActivity {
-            guard onMainThread else {
+            guard onMainThread, let state = sharedApplicationState() else {
                 return .unknown
             }
 
-            return applicationActivity(of: sharedApplication())
-        }
-
-        /// Maps the state of `application`; no application object yet is `.unknown`.
-        ///
-        /// Call it on the main thread.
-        static func applicationActivity(of application: UIApplication?) -> ApplicationActivity {
-            guard let application else {
-                return .unknown
-            }
-
-            return applicationActivity(of: application.applicationState)
+            return applicationActivity(of: state)
         }
 
         /// Maps an application state; a state that UIKit adds later is `.unknown`.
@@ -80,13 +71,20 @@ extension DefaultSession {
             }
         }
 
-        /// The shared application, or `nil` before `UIApplicationMain` creates it.
+        /// The state of the shared application, or `nil` before `UIApplicationMain` creates it.
+        ///
+        /// Call it on the main thread.
+        private static func createdSharedApplicationState() -> UIApplication.State? {
+            createdSharedApplication(of: UIApplication.self)?.applicationState
+        }
+
+        /// The shared application of `applicationClass`, or `nil` before `UIApplicationMain` creates it.
         ///
         /// A SwiftUI `App.init` runs before then. `UIApplication.shared` is imported as non-optional,
         /// and its state read through `nil` is `0`, which is `.active`. Sending the selector through
-        /// the Objective-C runtime keeps `nil` as `nil`.
-        private static func createdSharedApplication() -> UIApplication? {
-            let applicationClass: AnyObject = UIApplication.self
+        /// the Objective-C runtime keeps `nil` as `nil`. A test gives a class that has no such
+        /// selector.
+        static func createdSharedApplication(of applicationClass: AnyObject) -> UIApplication? {
             let selector = #selector(getter: UIApplication.shared)
 
             // Sending a selector that the class does not answer would raise, so report no application.
