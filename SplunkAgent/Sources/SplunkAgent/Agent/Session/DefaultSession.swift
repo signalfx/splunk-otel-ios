@@ -20,49 +20,75 @@ import Combine
 import Foundation
 internal import SplunkCommon
 
-/// The object implements the management of the current session.
+/// Manages the current session and the persisted session history.
 class DefaultSession: AgentSession {
 
     // MARK: - Private
 
-    /// Serializes external access to stored data.
-    let accessQueue: DispatchQueue
+    private let accessQueue: DispatchQueue
+    private let accessQueueKey = DispatchSpecificKey<Void>()
+    let clock: () -> Date
+    private let idGenerator: () -> String
+    let applicationActivity: () -> ApplicationActivity
 
-    var refreshJob: RepeatingJob?
+    let notificationCenter: NotificationCenter
+    var lifecycleObservers: [NSObjectProtocol] = []
+    let scheduleDeadline: (Date, @escaping () -> Void) -> SessionDeadlineCall?
 
-    let sessionsModel: SessionsModel
-    private(set) lazy var currentSession: SessionItem = startSession()
-
-    private var lastActivity: Date?
-
-    /// When the application last entered the background, until the foreground entry that follows.
+    /// The pending call for the current session's next deadline.
     ///
     /// Guarded by the access queue.
-    var enterBackground: Date?
+    var deadlineCall: SessionDeadlineCall?
 
-    /// The session whose rotation has claimed the will-reset notification and not yet finished.
+    /// When a deadline call last ran.
     ///
-    /// Guarded by the access queue. Other callers that rotate the same session see it and do nothing,
-    /// so the will-reset notification is posted once for each closing session.
+    /// Guarded by the access queue.
+    var lastDeadlineCallRun: Date?
+
+    var sessionsModel: SessionsModel
+    private(set) var currentSession: SessionItem?
+    private var lastActivity: Date?
+    var isActivated = false
+    var observedActiveBeforeActivation = false
+
+    /// The session whose reset (a rotation or an expiry) has claimed the will-reset notification
+    /// and not yet finished.
+    ///
+    /// Guarded by the access queue. Other callers that rotate or expire the same session see it and
+    /// do not post a second will-reset notification.
     var willResetSessionId: String?
 
-    /// Whether the session is refreshed and can rotate; see ``startRefreshing()``.
+    var enterBackground: Date?
+
+    /// Reads the application state again on the main thread if it was unknown at activation.
+    ///
+    /// Set once, by ``startTimeoutIfActivatedInBackground()``.
+    var launchObservation: AnyCancellable?
+
+    /// Whether the activation's state check still waits for a known state.
+    ///
+    /// Guarded by the access queue.
+    var isLaunchCheckPending = false
+
+    /// Whether rotations, expiries, deadline calls and creations at activation run; see ``startRefreshing()``.
     ///
     /// Guarded by the access queue.
     var isRefreshing = false
 
-    /// Whether a foreground entry came before ``startRefreshing()``, which then handles it.
+    /// Whether a foreground entry or an activation came before ``startRefreshing()``, which then handles it.
     ///
     /// Guarded by the access queue.
     var hasDeferredForegroundEntry = false
 
-    /// Reads the application state again on the main thread if it was unknown at installation.
+    /// Whether the agent has received `UIApplication.willTerminateNotification`.
     ///
-    /// Set once, by ``startTimeoutIfInstalledInBackground()``.
-    var launchObservation: AnyCancellable?
+    /// iOS does not post it for most terminations (a kill while suspended, a crash, an app update),
+    /// so this means the agent was told the app is terminating, not that the process cannot end
+    /// without it. It is kept in memory only and never reset, because the process exits. Guarded by
+    /// the access queue.
+    var isTerminating = false
 
-    /// Whether the installation's state check still waits for a known state, accessed only on `accessQueue`.
-    private var isLaunchCheckPending = false
+    let allowBackgroundSessionCreation: Bool
 
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
@@ -72,17 +98,8 @@ class DefaultSession: AgentSession {
 
     let logger: DefaultLogAgent
 
-    /// The center for application lifecycle notifications and the session's reset notifications.
-    let notificationCenter: NotificationCenter
-
-    /// Posts the session's reset notifications on `notificationCenter`.
+    /// Posts the reset notifications in the order of the session changes, on `notificationCenter`.
     let resetNotifications: SessionResetNotifications
-
-    /// Reads the application state; see ``currentApplicationActivity()``.
-    let applicationActivity: () -> ApplicationActivity
-
-    /// The tokens of the lifecycle observers on `notificationCenter`, removed in `deinit`.
-    var lifecycleObservers: [NSObjectProtocol] = []
 
 
     // MARK: - Test support
@@ -96,51 +113,48 @@ class DefaultSession: AgentSession {
     /// The agent instance to which the session belongs.
     unowned var owner: SplunkRum?
 
-    /// The tolerance of the refresh job's timer (defined in seconds).
-    ///
-    /// A constant, so a session lookup can allow for it before the refresh job exists.
-    static let refreshTolerance: TimeInterval = 0.1
-
-    /// Defines the minimum session refresh interval (defined in seconds).
-    ///
-    /// Default value is 1 second.
-    var sessionRefreshInterval: Double = 1
-
 
     // MARK: - Computed properties
 
-    var currentSessionId: String {
-        accessQueue.sync {
-            currentSession.id
+    var currentSessionId: String? {
+        synchronized { currentSession?.id }
+    }
+
+    var currentSessionItem: SessionItem? {
+        synchronized { currentSession }
+    }
+
+    var currentSessionStart: Date? {
+        synchronized { currentSession?.start }
+    }
+
+    var currentSessionLastActivity: Date? {
+        synchronized {
+            guard let currentSession else {
+                return nil
+            }
+
+            return lastActivity ?? currentSession.start
         }
     }
 
-    var currentSessionItem: SessionItem {
-        accessQueue.sync {
-            currentSession
-        }
-    }
+    var currentSessionSnapshot: SessionSnapshot? {
+        synchronized {
+            guard let currentSession else {
+                return nil
+            }
 
-    var currentSessionStart: Date {
-        accessQueue.sync {
-            currentSession.start
-        }
-    }
-
-    var currentSessionLastActivity: Date {
-        accessQueue.sync {
-            lastActivity ?? currentSession.start
+            return SessionSnapshot(session: currentSession, lastActivity: lastActivity ?? currentSession.start)
         }
     }
 
     func trackActivity(at date: Date) {
         accessQueue.async { [weak self] in
-            guard let self else {
+            guard let self, let currentSession else {
                 return
             }
 
             let baseline = lastActivity ?? currentSession.start
-
             lastActivity = max(baseline, date)
         }
     }
@@ -163,151 +177,161 @@ class DefaultSession: AgentSession {
         }
     }
 
-    /// Holds the start event of the initial session until the session produces telemetry, and its
-    /// did-reset notification until ``releaseInitialSessionNotification()``.
-    ///
-    /// A session without telemetry then contains no events at all, instead of a lone
-    /// zero-duration session start event. Sessions created by ``rotateSession(previousSessionId:)``
-    /// hold their start event themselves.
-    func scheduleSessionStart() {
-        let screenName = screenNameForSessionStart()
-
-        accessQueue.sync {
-            holdSessionStart(PendingSessionStart(session: currentSession, previousSessionId: nil, screenName: screenName))
-            resetNotifications.hold(.init(sessionId: currentSession.id, previousSessionId: nil))
-        }
-    }
-
-
-    // MARK: - Installation state check
-
-    /// Sets whether the installation's state check waits for a known state, and returns the previous value.
-    @discardableResult
-    func setLaunchCheckPending(_ isPending: Bool) -> Bool {
-        accessQueue.sync {
-            let wasPending = isLaunchCheckPending
-            isLaunchCheckPending = isPending
-
-            return wasPending
-        }
-    }
-
 
     // MARK: - Initialization
 
-    /// Creates the session management with its first session.
+    /// Creates the session manager.
     ///
-    /// The session observes the application lifecycle from here on, but it is not refreshed, and so
-    /// not rotated, until ``startRefreshing()``.
-    ///
-    /// - Parameters:
-    ///   - sessionsModel: The storage of the sessions.
-    ///   - logPoolName: The log pool that the session's logger writes to. A test gives a pool of its own,
-    ///     so that other tests cannot change or silence the pool it reads.
-    ///   - notificationCenter: The center for lifecycle notifications and the session's reset notifications.
-    ///   - applicationActivity: Reads the application state.
-    required init(
+    /// With `allowBackgroundSessionCreation` set to `true` (compatibility mode), the first session is created at
+    /// activation. With `false` (foreground-aware mode), it is created when the application first becomes active.
+    /// `scheduleDeadline` schedules a call to ``deadlineDidPass()`` for a session deadline; returning
+    /// `nil` disables deadline calls, leaving the lifecycle checks. `logPoolName` is the logger's log pool: a
+    /// test gives a pool of its own, so that other tests cannot change or silence the pool it reads.
+    init(
         sessionsModel: SessionsModel = SessionsModel(),
         logPoolName: String = PackageIdentifier.instance(),
+        allowBackgroundSessionCreation: Bool = false,
+        clock: @escaping () -> Date = Date.init,
+        idGenerator: @escaping () -> String = { String.uniqueHexIdentifier(ofLength: 32) },
         notificationCenter: NotificationCenter = .default,
-        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity
+        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity,
+        scheduleDeadline: @escaping (Date, @escaping () -> Void) -> SessionDeadlineCall? = DefaultSession
+            .scheduleOnMainQueue
     ) {
         self.sessionsModel = sessionsModel
         logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
+        self.allowBackgroundSessionCreation = allowBackgroundSessionCreation
+        self.clock = clock
+        self.idGenerator = idGenerator
         self.notificationCenter = notificationCenter
-        self.applicationActivity = applicationActivity
         resetNotifications = SessionResetNotifications(notificationCenter: notificationCenter)
+        self.applicationActivity = applicationActivity
+        self.scheduleDeadline = scheduleDeadline
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
         accessQueue = DispatchQueue(label: queueName)
+        accessQueue.setSpecific(key: accessQueueKey, value: ())
 
-        // Initiates session resuming process
-        _ = currentSessionId
-
-        // Starts observing for application lifecycle, so a background entry during installation is not missed
+        closePersistedSession(at: clock())
         hookToAppLifecycle()
+        observeSessionLimitChanges()
     }
 
     deinit {
-        refreshJob?.suspend()
-        refreshJob = nil
-
+        deadlineCall?.cancel()
         lifecycleObservers.forEach(notificationCenter.removeObserver)
     }
 
 
-    // MARK: - Sessions identification
+    // MARK: - Activation
 
-    func sessionId(for timestamp: Date) -> String? {
-        accessQueue.sync {
-            session(for: timestamp)?.id
-        }
-    }
-
-    private func session(for timestamp: Date) -> SessionItem? {
-        // The individual records should follow each other by time,
-        // but we won't rely on that for this case.
-        let sorted = sessionsModel.sessions
-            .sorted { first, second in
-                first.start > second.start
+    /// Starts lifecycle processing after the agent and its event manager are ready.
+    ///
+    /// Calling this method more than once has no effect. In compatibility mode the session is created here.
+    /// In foreground-aware mode ``startRefreshing()`` creates it if the app is active.
+    ///
+    /// With `waitsForInstall`, as `SplunkRum.install` asks, the created session's notifications wait for
+    /// ``releaseInitialSessionNotification()``, and refreshes wait for ``startRefreshing()``. Without it,
+    /// both happen at once.
+    func activate(waitsForInstall: Bool = false) {
+        let screenName = screenNameForSessionStart()
+        let result = synchronized { () -> (isFirstActivation: Bool, created: SessionItem?) in
+            guard !isActivated else {
+                return (false, nil)
             }
 
-        // Corresponding session candidate
-        let session = sorted.first { item in
-            item.start < timestamp
+            isActivated = true
+
+            guard allowBackgroundSessionCreation else {
+                return (true, nil)
+            }
+
+            let created = createSessionLocked(at: clock(), previousSessionId: nil, screenName: screenName)
+
+            if waitsForInstall {
+                resetNotifications.hold(.init(sessionId: created.id, previousSessionId: nil, transition: .created(created.id)))
+            }
+            else {
+                enqueueTransitionLocked(.created(created.id))
+            }
+
+            return (true, created)
         }
 
-        // Verify that the session falls within the limits
-        // defined by the configurations
-        if let session,
-            session.start + maxSessionLength + sessionRefreshInterval + Self.refreshTolerance > timestamp
-        {
-            return session
+        guard result.isFirstActivation else {
+            return
         }
 
-        return nil
+        if result.created != nil {
+            saveSessions()
+            startTimeoutIfActivatedInBackground()
+
+            if !waitsForInstall {
+                resetNotifications.postQueuedOnMainThread()
+            }
+        }
+
+        if !waitsForInstall {
+            startRefreshing()
+        }
+    }
+
+    /// Creates the session in foreground-aware mode if the agent is activated and none exists.
+    ///
+    /// With `requireActive`, the session is created only if the application is active now or became
+    /// active before activation.
+    func createSessionForActivationIfNeeded(requireActive: Bool = false) {
+        let isActive = !requireActive || applicationActivity() == .active
+        let timestamp = clock()
+        let screenName = screenNameForSessionStart()
+
+        let created = synchronized { () -> SessionItem? in
+            guard isActivated, !allowBackgroundSessionCreation, currentSession == nil else {
+                return nil
+            }
+
+            // Until refreshes start, an active app is only recorded; `startRefreshing()` creates the session
+            guard isRefreshing else {
+                observedActiveBeforeActivation = observedActiveBeforeActivation || isActive
+                return nil
+            }
+
+            guard isActive || observedActiveBeforeActivation else {
+                return nil
+            }
+
+            observedActiveBeforeActivation = false
+
+            let created = createSessionLocked(at: timestamp, previousSessionId: nil, screenName: screenName)
+            enqueueTransitionLocked(.created(created.id))
+
+            return created
+        }
+
+        guard created != nil else {
+            return
+        }
+
+        saveSessions()
+        resetNotifications.postQueuedOnMainThread()
     }
 
 
-    // MARK: - Business logic
+    // MARK: - Session records
 
-    /// Starts a new session by first purging old data, closing previous session and then starting a new session.
-    func startSession() -> SessionItem {
-        // Before restoring the session,
-        // we need to delete the outdated data
+    /// Makes a new session current; callers write the session list with ``saveSessions()`` after the queue.
+    func createSessionLocked(at timestamp: Date, previousSessionId: String?, screenName: String?) -> SessionItem {
         sessionsModel.purge()
 
-        // Close previous session
-        if var previousSession = sessionsModel.sessions.last,
-            !(previousSession.closed ?? false)
-        {
-            previousSession.closed = true
-
-            // Updates corresponding item in `SessionsModel`
-            sessionsModel.update(previousSession)
-
-            let previousSessionId = previousSession.id
-
-            logger.log(level: .info) {
-                "Previous session (id \(previousSessionId)) has been closed."
-            }
-        }
-
-        // Create a new session and save changes.
-        let newSession = createSession()
-        sessionsModel.sync()
-
-        return newSession
-    }
-
-    func createSession() -> SessionItem {
         let newSession = SessionItem(
-            id: String.uniqueHexIdentifier(ofLength: 32),
-            start: Date()
+            id: idGenerator(),
+            start: timestamp
         )
-
-        // Adds new session item into `SessionsModel`
         sessionsModel.append(newSession)
+        currentSession = newSession
+        lastActivity = nil
+        holdSessionStart(PendingSessionStart(session: newSession, previousSessionId: previousSessionId, screenName: screenName))
+        scheduleDeadlineLocked()
 
         logger.log(level: .info) {
             "New session with id \(newSession.id) has been created."
@@ -316,59 +340,47 @@ class DefaultSession: AgentSession {
         return newSession
     }
 
-    func closeSession() {
-        currentSession.closed = true
+    func closeCurrentSessionLocked(at timestamp: Date) {
+        guard let session = storeEndOfCurrentSessionLocked(at: timestamp) else {
+            return
+        }
 
-        let currentSessionId = currentSession.id
+        currentSession = nil
+        lastActivity = nil
+        scheduleDeadlineLocked()
 
-        // Updates corresponding item in `SessionsModel`
-        sessionsModel.update(currentSession)
-
+        let sessionId = session.id
         logger.log(level: .info) {
-            "Current session (id \(currentSessionId)) has been closed."
+            "Current session (id \(sessionId)) has been closed."
         }
     }
 
-    /// Closes the current session, makes a new one current and holds its start event.
+    /// Stores the end of the current session and keeps it current.
     ///
-    /// Callers must hold the access queue, and must not post notifications in it. The session list is not
-    /// written to storage here: callers call ``saveSessions()`` after they leave the access queue.
-    ///
-    /// - Parameters:
-    ///   - previousSessionId: The new session's `session.previous_id`, if it has one.
-    ///   - screenName: The screen name for the new session's start event.
-    ///
-    /// - Returns: The new current session.
-    func replaceCurrentSessionLocked(previousSessionId: String?, screenName: String?) -> SessionItem {
-        // Performs the closing of the existing session and creates a fresh new one
-        closeSession()
-        currentSession = createSession()
+    /// Termination telemetry from observers that run after this one still carries the session ID.
+    func closeCurrentSessionForTerminationLocked(at timestamp: Date) {
+        guard let session = storeEndOfCurrentSessionLocked(at: timestamp) else {
+            return
+        }
 
-        // Reset in-memory last-activity for the new session
-        lastActivity = nil
+        currentSession = session
+        scheduleDeadlineLocked()
 
-        // The replaced session's start stays held, as its late telemetry can still release it
-        holdSessionStart(
-            PendingSessionStart(session: currentSession, previousSessionId: previousSessionId, screenName: screenName)
-        )
-
-        return currentSession
+        let sessionId = session.id
+        logger.log(level: .info) {
+            "Current session (id \(sessionId)) has been closed at termination."
+        }
     }
 
-    /// Writes the session list to storage.
-    ///
-    /// Call it outside the access queue: `UserDefaults` posts `didChangeNotification` on the writing thread
-    /// before the write returns, and an observer of it can look up a session, which takes the access queue.
-    func saveSessions() {
-        sessionsModel.sync()
-    }
 
-    func endSession() {
-        closeSession()
-        // Nothing is posted at termination, so a held did-reset of the initial session is dropped
-        resetNotifications.dropHeld()
+    // MARK: - Synchronization
 
-        // Save changes into cache
-        sessionsModel.sync()
+    @discardableResult
+    func synchronized<T>(_ block: () -> T) -> T {
+        if DispatchQueue.getSpecific(key: accessQueueKey) != nil {
+            return block()
+        }
+
+        return accessQueue.sync(execute: block)
     }
 }

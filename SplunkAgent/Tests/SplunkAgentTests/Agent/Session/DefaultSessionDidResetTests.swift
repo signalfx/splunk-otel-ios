@@ -28,11 +28,10 @@ extension DefaultSessionTests {
     // MARK: - First session
 
     func testInitialSessionIsAnnouncedOnceWhenReleased() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "initialDidResetTest")
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "initialDidResetTest", waitsForInstall: true)
         let recorder = SessionResetRecorder()
-        let initialId = session.currentSessionId
+        let initialId = try XCTUnwrap(session.currentSessionId)
 
-        session.scheduleSessionStart()
         XCTAssertEqual(recorder.posts(naming: [initialId]), [], "The notification waits for the release.")
 
         session.releaseInitialSessionNotification()
@@ -42,12 +41,11 @@ extension DefaultSessionTests {
     }
 
     func testTerminationDropsHeldInitialSession() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "terminationDidResetTest")
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "terminationDidResetTest", waitsForInstall: true)
         let recorder = SessionResetRecorder()
-        let initialId = session.currentSessionId
+        let initialId = try XCTUnwrap(session.currentSessionId)
 
-        session.scheduleSessionStart()
-        session.endSession()
+        session.applicationWillTerminate()
         session.releaseInitialSessionNotification()
 
         XCTAssertEqual(recorder.posts(naming: [initialId]), [], "Nothing is posted at termination.")
@@ -57,16 +55,16 @@ extension DefaultSessionTests {
     // MARK: - Rotations
 
     func testMaximumLengthRotationCarriesPreviousId() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "maxLengthDidResetTest")
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "maxLengthDidResetTest")
         let recorder = SessionResetRecorder()
-        let previousId = session.currentSessionId
+        let previousId = try XCTUnwrap(session.currentSessionId)
 
         // Any session is now longer than the limit. No run loop turn passes before it is restored.
         session.testMaxSessionLength = 0
         session.refreshSession()
         session.testMaxSessionLength = nil
 
-        let newId = session.currentSessionId
+        let newId = try XCTUnwrap(session.currentSessionId)
         XCTAssertEqual(
             recorder.posts(naming: [previousId, newId]),
             [.willReset(previousId), .didReset(newId, previous: previousId)]
@@ -74,16 +72,16 @@ extension DefaultSessionTests {
     }
 
     func testBackgroundTimeoutRotationHasNoPreviousId() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "backgroundTimeoutDidResetTest")
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "backgroundTimeoutDidResetTest")
         let recorder = SessionResetRecorder()
-        let previousId = session.currentSessionId
+        let previousId = try XCTUnwrap(session.currentSessionId)
 
         session.testSessionTimeout = 0
         session.enterBackground = Date().addingTimeInterval(-1)
         session.refreshSession()
         session.testSessionTimeout = nil
 
-        let newId = session.currentSessionId
+        let newId = try XCTUnwrap(session.currentSessionId)
         XCTAssertNotEqual(newId, previousId)
         XCTAssertEqual(recorder.posts(naming: [previousId, newId]), [.willReset(previousId), .didReset(newId)])
     }
@@ -96,13 +94,12 @@ extension DefaultSessionTests {
     /// A session that `install` starts cannot rotate before the release, as it starts refreshing after it.
     /// This order is the fallback for a session that `install` does not start.
     func testRotationPostsHeldInitialSessionFirst() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "heldBeforeRotationDidResetTest")
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "heldBeforeRotationDidResetTest", waitsForInstall: true)
         let recorder = SessionResetRecorder()
-        let initialId = session.currentSessionId
-        session.scheduleSessionStart()
+        let initialId = try XCTUnwrap(session.currentSessionId)
 
         session.rotateSession(previousSessionId: initialId)
-        let newId = session.currentSessionId
+        let newId = try XCTUnwrap(session.currentSessionId)
 
         // The release that follows has nothing left to post
         session.releaseInitialSessionNotification()
@@ -118,10 +115,9 @@ extension DefaultSessionTests {
     /// An installation off the main thread releases the first session to the main queue. A rotation
     /// on the main thread that comes before the main queue runs the release posts it first.
     func testOffMainReleaseStaysBeforeMainRotation() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "offMainReleaseDidResetTest")
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "offMainReleaseDidResetTest", waitsForInstall: true)
         let recorder = SessionResetRecorder()
-        let initialId = session.currentSessionId
-        session.scheduleSessionStart()
+        let initialId = try XCTUnwrap(session.currentSessionId)
 
         runOffMainThread {
             session.releaseInitialSessionNotification()
@@ -129,7 +125,7 @@ extension DefaultSessionTests {
         XCTAssertEqual(recorder.posts(naming: [initialId]), [], "The release waits for the main queue.")
 
         session.rotateSession(previousSessionId: initialId)
-        let newId = session.currentSessionId
+        let newId = try XCTUnwrap(session.currentSessionId)
         drainMainQueue()
 
         XCTAssertEqual(
@@ -143,14 +139,14 @@ extension DefaultSessionTests {
     /// A rotation off the main thread posts its did-reset on the main queue. A rotation on the main
     /// thread that comes before the main queue runs it posts after it, so observers see the changes in order.
     func testOffMainRotationStaysBeforeMainRotation() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "offMainRotationDidResetTest")
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "offMainRotationDidResetTest")
         let recorder = SessionResetRecorder()
-        let firstId = session.currentSessionId
+        let firstId = try XCTUnwrap(session.currentSessionId)
 
         runOffMainThread {
             session.rotateSession(previousSessionId: firstId)
         }
-        let secondId = session.currentSessionId
+        let secondId = try XCTUnwrap(session.currentSessionId)
         XCTAssertEqual(
             recorder.posts(naming: [firstId, secondId]),
             [.willReset(firstId, isMainThread: false)],
@@ -158,7 +154,7 @@ extension DefaultSessionTests {
         )
 
         session.rotateSession(previousSessionId: secondId)
-        let thirdId = session.currentSessionId
+        let thirdId = try XCTUnwrap(session.currentSessionId)
         drainMainQueue()
 
         XCTAssertEqual(
@@ -177,18 +173,17 @@ extension DefaultSessionTests {
     ///
     /// An observer that the center calls after it also gets the first session's did-reset before the rotation's.
     func testRotationFromDidResetObserverStaysInOrder() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "observerRotationDidResetTest")
-        let initialId = session.currentSessionId
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "observerRotationDidResetTest", waitsForInstall: true)
+        let initialId = try XCTUnwrap(session.currentSessionId)
         let recorder = SessionResetRecorder { notification in
             if notification.object as? String == initialId {
                 session.rotateSession(previousSessionId: initialId)
             }
         }
         let passiveRecorder = SessionResetRecorder()
-        session.scheduleSessionStart()
 
         session.releaseInitialSessionNotification()
-        let newId = session.currentSessionId
+        let newId = try XCTUnwrap(session.currentSessionId)
 
         XCTAssertEqual(
             recorder.posts(naming: [initialId, newId]),
@@ -204,8 +199,8 @@ extension DefaultSessionTests {
     /// A rotation first posts the did-resets that still wait for the main queue. An observer of one of them
     /// that rotates the session closes the session that the rotation was going to close.
     func testRotationSkipsSessionReplacedByObserver() throws {
-        let session = try DefaultSessionTestBuilder.build(named: "replacedByObserverDidResetTest")
-        let initialId = session.currentSessionId
+        let session = DefaultSessionTestBuilder.buildCompatibility(named: "replacedByObserverDidResetTest", waitsForInstall: true)
+        let initialId = try XCTUnwrap(session.currentSessionId)
         var observerSessionId: String?
         let recorder = SessionResetRecorder { notification in
             if notification.object as? String == initialId, observerSessionId == nil {
@@ -214,7 +209,6 @@ extension DefaultSessionTests {
             }
         }
         let passiveRecorder = SessionResetRecorder()
-        session.scheduleSessionStart()
 
         // The release waits for the main queue, so the rotation below posts it first
         runOffMainThread {
@@ -255,9 +249,10 @@ extension DefaultSessionTests {
         /// The foreground entry is recorded, and ``DefaultSession/startRefreshing()`` handles it: it sees the
         /// background stay that is still marked, and rotates the session.
         func testLifecycleDoesNotRotateBeforeRefreshingStarts() throws {
-            let session = try DefaultSessionTestBuilder.build(named: "notRefreshingDidResetTest", startsRefreshing: false)
+            let session = DefaultSessionTestBuilder.buildCompatibility(named: "notRefreshingDidResetTest", waitsForInstall: true)
+            session.releaseInitialSessionNotification()
             let recorder = SessionResetRecorder()
-            let previousId = session.currentSessionId
+            let previousId = try XCTUnwrap(session.currentSessionId)
             session.testSessionTimeout = 0.5
             session.enterBackground = Date().addingTimeInterval(-1)
 
@@ -266,7 +261,7 @@ extension DefaultSessionTests {
             XCTAssertEqual(recorder.posts(naming: [previousId]), [], "The foreground entry waits for refreshing to start.")
 
             session.startRefreshing()
-            let newId = session.currentSessionId
+            let newId = try XCTUnwrap(session.currentSessionId)
 
             XCTAssertNotEqual(newId, previousId)
             XCTAssertEqual(recorder.posts(naming: [previousId, newId]), [.willReset(previousId), .didReset(newId)])
@@ -275,13 +270,12 @@ extension DefaultSessionTests {
         /// A background stay that ends before ``DefaultSession/startRefreshing()`` still rotates the session.
         ///
         /// An installation off the main thread can run while the user leaves the app and comes back. The
-        /// session observes the lifecycle from `init`, so the background entry is marked, and the session
-        /// rotates once when refreshing starts, after the first session's did-reset.
+        /// session observes the lifecycle from `init`, so the background entry is marked, and the compatibility
+        /// session rotates once when refreshing starts, after the first session's did-reset.
         func testBackgroundStayBeforeRefreshingStartsRotatesOnce() throws {
-            let session = try DefaultSessionTestBuilder.build(named: "stayBeforeRefreshingDidResetTest", startsRefreshing: false)
+            let session = DefaultSessionTestBuilder.buildCompatibility(named: "stayBeforeRefreshingDidResetTest", waitsForInstall: true)
             let recorder = SessionResetRecorder()
-            let initialId = session.currentSessionId
-            session.scheduleSessionStart()
+            let initialId = try XCTUnwrap(session.currentSessionId)
             session.testSessionTimeout = 0.2
 
             NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -293,7 +287,7 @@ extension DefaultSessionTests {
 
             session.releaseInitialSessionNotification()
             session.startRefreshing()
-            let newId = session.currentSessionId
+            let newId = try XCTUnwrap(session.currentSessionId)
 
             // Later calls do nothing
             session.startRefreshing()
@@ -309,9 +303,9 @@ extension DefaultSessionTests {
 
         /// A short background stay before ``DefaultSession/startRefreshing()`` rotates nothing.
         func testShortBackgroundStayBeforeRefreshingStartsKeepsSession() throws {
-            let session = try DefaultSessionTestBuilder.build(named: "shortStayBeforeRefreshingDidResetTest", startsRefreshing: false)
+            let session = DefaultSessionTestBuilder.buildCompatibility(named: "shortStayBeforeRefreshingDidResetTest", waitsForInstall: true)
             let recorder = SessionResetRecorder()
-            let initialId = session.currentSessionId
+            let initialId = try XCTUnwrap(session.currentSessionId)
             session.testSessionTimeout = 30
 
             NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -327,15 +321,23 @@ extension DefaultSessionTests {
         ///
         /// The time between the foreground entry and ``DefaultSession/startRefreshing()`` does not count
         /// toward the background timeout, so a stay within the timeout rotates nothing.
+        ///
+        /// A test clock and a center of its own keep wall-clock time and other tests' observers out.
         func testForegroundTimeBeforeRefreshingStartsDoesNotCount() throws {
-            let session = try DefaultSessionTestBuilder.build(named: "foregroundTimeBeforeRefreshingDidResetTest", startsRefreshing: false)
-            let recorder = SessionResetRecorder()
-            let initialId = session.currentSessionId
+            let clock = TestClock(now: Date())
+            let center = NotificationCenter()
+            let session = DefaultSessionTestBuilder.buildCompatibility(
+                named: "foregroundTimeBeforeRefreshingDidResetTest",
+                clock: { clock.now },
+                notificationCenter: center
+            )
+            let recorder = SessionResetRecorder(notificationCenter: center)
+            let initialId = try XCTUnwrap(session.currentSessionId)
             session.testSessionTimeout = 1
-            session.enterBackground = Date().addingTimeInterval(-0.5)
+            session.enterBackground = clock.now.addingTimeInterval(-0.5)
 
-            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-            Thread.sleep(forTimeInterval: 1)
+            center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+            clock.advance(by: 1)
             session.startRefreshing()
 
             XCTAssertEqual(session.currentSessionId, initialId)
@@ -348,18 +350,18 @@ extension DefaultSessionTests {
 
         /// At the foreground entry, the lifecycle handler rotates the session after the background timeout.
         ///
-        /// The refresh timer that ticks next sees no background stay and does not rotate it again.
+        /// The deadline call that comes next sees no background stay and does not rotate it again.
         func testForegroundEntryAfterBackgroundTimeoutPostsOnce() throws {
-            let session = try DefaultSessionTestBuilder.build(named: "foregroundEntryDidResetTest")
+            let session = DefaultSessionTestBuilder.buildCompatibility(named: "foregroundEntryDidResetTest")
             let recorder = SessionResetRecorder()
-            let previousId = session.currentSessionId
+            let previousId = try XCTUnwrap(session.currentSessionId)
             session.testSessionTimeout = 0.5
             session.enterBackground = Date().addingTimeInterval(-1)
 
             NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-            let newId = session.currentSessionId
+            let newId = try XCTUnwrap(session.currentSessionId)
 
-            // The refresh timer ticks every second
+            // A deadline call could run in this time
             simulateMainThreadWait(duration: 1.5)
 
             XCTAssertNotEqual(newId, previousId)
@@ -367,22 +369,25 @@ extension DefaultSessionTests {
             XCTAssertEqual(recorder.posts(naming: [previousId, newId]), [.willReset(previousId), .didReset(newId)])
         }
 
-        /// In the background, the refresh timer rotates the session after the background timeout.
+        /// In the background, a deadline call rotates the session after the background timeout.
         ///
         /// The foreground entry that follows sees no background stay and does not rotate it again.
         func testTimerRotationAfterBackgroundTimeoutPostsOnce() throws {
-            let session = try DefaultSessionTestBuilder.build(named: "timerRotationDidResetTest")
+            let session = DefaultSessionTestBuilder.buildCompatibility(named: "timerRotationDidResetTest")
             let recorder = SessionResetRecorder()
-            let previousId = session.currentSessionId
+            let previousId = try XCTUnwrap(session.currentSessionId)
             let rotated = expectation(forNotification: DefaultSession.sessionDidResetNotification, object: nil) { _ in
                 // Sessions of other tests post the same notification
                 session.currentSessionId != previousId
             }
             session.testSessionTimeout = 0.5
             session.enterBackground = Date().addingTimeInterval(-1)
+            session.synchronized {
+                session.scheduleDeadlineLocked()
+            }
 
             wait(for: [rotated], timeout: 5)
-            let newId = session.currentSessionId
+            let newId = try XCTUnwrap(session.currentSessionId)
 
             NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
             simulateMainThreadWait(duration: 1.5)

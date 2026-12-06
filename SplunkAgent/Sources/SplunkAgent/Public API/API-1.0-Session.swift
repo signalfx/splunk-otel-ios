@@ -48,9 +48,12 @@ extension Session {
     /// The returned value can be used to transfer a session from one agent to another.
     /// The format is opaque to the hosting application.
     ///
-    /// Returns `nil` if the metadata cannot be serialized.
+    /// Returns `nil` when there is no current session or if the metadata cannot be serialized.
     public var metadata: String? {
-        let session = owner.currentSession
+        guard let snapshot = owner.currentSession.currentSessionSnapshot else {
+            return nil
+        }
+
         let user = owner.currentUser
 
         let anonymousUserId: String?
@@ -63,10 +66,10 @@ extension Session {
         }
 
         let sessionMetadata = SessionMetadata(
-            sessionId: session.currentSessionId,
+            sessionId: snapshot.session.id,
             anonymousUserId: anonymousUserId,
-            sessionStart: Int64(session.currentSessionStart.timeIntervalSince1970 * 1_000),
-            sessionLastActivity: Int64(session.currentSessionLastActivity.timeIntervalSince1970 * 1_000)
+            sessionStart: Int64(snapshot.session.start.timeIntervalSince1970 * 1_000),
+            sessionLastActivity: Int64(snapshot.lastActivity.timeIntervalSince1970 * 1_000)
         )
 
         do {
