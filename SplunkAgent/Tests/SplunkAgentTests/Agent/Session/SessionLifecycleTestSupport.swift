@@ -225,6 +225,10 @@ final class SessionLifecycleFixture {
     ///
     /// With `sessionId`, only that session's held start. The read goes through the session's queue.
     func heldStartEntries(for sessionId: String? = nil) -> [String] {
+        Self.heldStartEntries(of: session, for: sessionId)
+    }
+
+    private static func heldStartEntries(of session: DefaultSession, for sessionId: String?) -> [String] {
         session.synchronized {
             session.pendingSessionStarts
                 .filter { sessionId == nil || $0.session.id == sessionId }
@@ -243,28 +247,28 @@ final class SessionLifecycleFixture {
     /// `"rotated:<previous ID or nil>-><ID>"` or `"ended:<ID>"`. Right before a did-reset that names a
     /// session, that session's held start is logged (see ``heldStartEntries(for:)``).
     private func observeSessionChanges() {
+        let session = session
+        let log = log
         let resets = [
             ("will", DefaultSession.sessionWillResetNotification),
             ("did", DefaultSession.sessionDidResetNotification)
         ]
 
         observers = resets.map { kind, name in
-            center.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
-                guard let self else {
-                    return
-                }
-
+            // The closure holds the log, not the fixture, and the session weakly: the center holds the closure
+            // and the session holds the center
+            center.addObserver(forName: name, object: nil, queue: nil) { [weak session] notification in
                 let sessionId = notification.object as? String ?? "nil"
                 let previousId = notification.userInfo?[DefaultSession.previousSessionIdUserInfoKey] as? String
                 let previous = previousId.map { " previous:\($0)" } ?? ""
                 // The start is held at creation, so it is logged here, before did-reset. A sent start is
                 // logged only after a release: if a regression sent the start at creation again, an extra
                 // `start:` entry would appear and the position asserts would fail.
-                if kind == "did", let newSessionId = notification.object as? String {
-                    heldStartEntries(for: newSessionId).forEach(log.append)
+                if kind == "did", let newSessionId = notification.object as? String, let session {
+                    Self.heldStartEntries(of: session, for: newSessionId).forEach(log.append)
                 }
 
-                log.append("\(kind):\(sessionId)\(previous) current:\(session.currentSessionId ?? "nil")")
+                log.append("\(kind):\(sessionId)\(previous) current:\(session?.currentSessionId ?? "nil")")
             }
         }
 
@@ -273,16 +277,16 @@ final class SessionLifecycleFixture {
                 forName: DefaultSession.sessionTransitionNotification,
                 object: nil,
                 queue: nil
-            ) { [weak self] notification in
+            ) { notification in
                 switch notification.object as? SessionTransition {
                 case let .created(id):
-                    self?.log.append("created:\(id)")
+                    log.append("created:\(id)")
 
                 case let .rotated(previous, current):
-                    self?.log.append("rotated:\(previous ?? "nil")->\(current)")
+                    log.append("rotated:\(previous ?? "nil")->\(current)")
 
                 case let .ended(id):
-                    self?.log.append("ended:\(id)")
+                    log.append("ended:\(id)")
 
                 case nil:
                     break
