@@ -185,6 +185,16 @@ extension DefaultSessionTests {
             rotatedOnMainThread.value = Thread.isMainThread
             return true
         }
+        let didResets = LockedValue<[(object: String?, onMain: Bool)]>([])
+        let didResetObserver = center.addObserver(
+            forName: DefaultSession.sessionDidResetNotification,
+            object: nil,
+            queue: nil
+        ) { notification in
+            // The append is a get then a set; the posts never overlap (creation first, rotation 0.2 s later on main).
+            didResets.value.append((notification.object as? String, Thread.isMainThread))
+        }
+        defer { center.removeObserver(didResetObserver) }
 
         let created = expectation(description: "session created off the main thread")
         var session: DefaultSession?
@@ -205,7 +215,12 @@ extension DefaultSessionTests {
 
         wait(for: [created, rotated], timeout: 5)
 
+        // The rotated session has its own deadline, so a slow run can post a third did-reset.
+        let entries = didResets.value
         XCTAssertNotNil(session?.currentSessionId)
         XCTAssertEqual(rotatedOnMainThread.value, true)
+        XCTAssertEqual(entries.prefix(2).map(\.object), ["session-1", "session-2"])
+        XCTAssertEqual(entries.prefix(2).map(\.onMain), [true, true])
+        XCTAssertTrue(entries.allSatisfy(\.onMain), "A did-reset was posted off the main thread.")
     }
 }
