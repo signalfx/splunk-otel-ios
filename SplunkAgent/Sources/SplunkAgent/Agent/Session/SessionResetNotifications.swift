@@ -54,9 +54,11 @@ final class SessionResetNotifications: @unchecked Sendable {
         /// ended without a replacement; `nil` when there is none.
         let previousSessionId: String?
 
-        /// The internal transition notification that follows this did-reset notification, if any.
+        /// The internal transition notification posted just before this did-reset notification, if any.
         ///
         /// Posting it from the same queue keeps the internal notifications in the order of the public ones.
+        /// Posting it first lets the agent's observers update their state before the app's observers of the
+        /// did-reset notification run.
         var transition: SessionTransition?
 
         /// The notification's `userInfo`: the previous session ID, or `nil` when there is none.
@@ -189,15 +191,19 @@ final class SessionResetNotifications: @unchecked Sendable {
         }
 
         while let didReset = nextQueued() {
+            // The transition goes first on purpose: every internal handler of it runs before the app's
+            // observers of the did-reset notification. The crash reporter then already holds the new
+            // session ID, so a crash inside an app's observer is reported under the new session, and
+            // the Session Replay proxy has already queued its stop, start or cut for the change.
+            if let transition = didReset.transition {
+                notificationCenter.post(name: DefaultSession.sessionTransitionNotification, object: transition)
+            }
+
             notificationCenter.post(
                 name: DefaultSession.sessionDidResetNotification,
                 object: didReset.sessionId,
                 userInfo: didReset.userInfo
             )
-
-            if let transition = didReset.transition {
-                notificationCenter.post(name: DefaultSession.sessionTransitionNotification, object: transition)
-            }
         }
     }
 

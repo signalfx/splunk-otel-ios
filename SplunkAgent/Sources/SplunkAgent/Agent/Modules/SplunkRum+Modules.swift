@@ -30,7 +30,7 @@ internal import SplunkSlowFrameDetector
 internal import SplunkWebView
 
 #if canImport(SplunkCrashReports)
-    internal import SplunkCrashReports
+    @_spi(SplunkInternal) internal import SplunkCrashReports
 #endif
 
 #if canImport(WebKit)
@@ -129,7 +129,13 @@ extension SplunkRum {
             sessionReplayModule.sensitivity.set(WKWebView.self, nil)
         #endif
 
-        sessionReplayProxy = SessionReplay(for: sessionReplayModule, samplingRate: effectiveSamplingRate)
+        sessionReplayProxy = SessionReplay(
+            for: sessionReplayModule,
+            samplingRate: effectiveSamplingRate,
+            hasCurrentSession: { [weak self] in
+                self?.currentSession.currentSessionId != nil
+            }
+        )
     }
 
     private func resolvedSamplingRate(from config: SessionReplayConfiguration) -> Double {
@@ -257,6 +263,14 @@ extension SplunkRum {
 
             // Check if a crash ended the previous run of the app
             crashReportsModule?.reportCrashIfPresent()
+
+            if let crashReportsModule {
+                crashReportsSessionObserver = Self.observeSessionTransitions(for: crashReportsModule)
+
+                // Store the session created during activation now. The held transition is posted
+                // only after installation finishes, and later still after an off-main installation.
+                crashReportsModule.refreshCachedSessionId()
+            }
         #endif
     }
 
