@@ -35,7 +35,7 @@ struct SessionIdInterceptorHeldStartTests {
     @Test
     func changedIdSpanReleasesNoHeldStart() {
         let (session, replacedSessionId) = makeSessionHoldingTwoStarts()
-        let sessionId = session.currentSessionId
+        let sessionId = session.currentSessionId ?? ""
         let releaseHeldStarts: ([SpanData]) -> Void = { spans in
             for span in spans {
                 if case let .string(sessionId) = span.attributes["session.id"] {
@@ -79,10 +79,14 @@ struct SessionIdInterceptorHeldStartTests {
     /// Returns the session and the ID of the replaced session.
     private func makeSessionHoldingTwoStarts() -> (DefaultSession, String) {
         let session = DefaultSession(
-            sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
+            sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)),
+            allowBackgroundSessionCreation: true,
+            notificationCenter: NotificationCenter(),
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
         )
-        session.scheduleSessionStart()
-        let replacedSessionId = session.currentSessionId
+        session.activate()
+        let replacedSessionId = session.currentSessionId ?? ""
         session.rotateSession()
 
         return (session, replacedSessionId)

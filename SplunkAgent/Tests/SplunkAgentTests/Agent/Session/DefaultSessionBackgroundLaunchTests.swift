@@ -107,11 +107,12 @@ limitations under the License.
             let center = NotificationCenter()
             let state = ApplicationActivityStub(.unknown)
             let session = Self.buildSession(named: "entryBeforeLaunchCheck", center: center, state: state)
+            let sessionStart = try #require(session.currentSessionStart)
 
             Thread.sleep(forTimeInterval: 0.01)
             center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
             let entryTime = try #require(session.enterBackground)
-            #expect(entryTime > session.currentSessionStart)
+            #expect(entryTime > sessionStart)
 
             state.activity = .background
             center.post(name: UIApplication.didFinishLaunchingNotification, object: nil)
@@ -380,7 +381,7 @@ limitations under the License.
                 applicationActivity: state?.read ?? DefaultSession.currentApplicationActivity
             )
             session.testSessionTimeout = 60
-            session.startTimeoutIfInstalledInBackground()
+            DefaultSessionTestBuilder.activateDiscardingCreation(session)
 
             return session
         }

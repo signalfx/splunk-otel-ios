@@ -54,7 +54,8 @@ final class CustomTrackingClockSetBackTests: XCTestCase {
         // The stored sessions hold one earlier session; the session object closes it and starts the current one.
         let sessionsModel = SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
         sessionsModel.sessions = [SessionItem(id: Self.endedSessionId, start: Date().addingTimeInterval(-120))]
-        let session = DefaultSession(sessionsModel: sessionsModel)
+        // The app is active, so the agent's activation creates the current session at once
+        let session = DefaultSession(sessionsModel: sessionsModel, applicationActivity: { .active }, scheduleDeadline: { _, _ in nil })
         let configuration = try ConfigurationTestBuilder.buildDefault()
         let agent = try AgentTestBuilder.build(with: configuration, session: session)
         let eventManager = try DefaultEventManager(with: configuration, agent: agent)
@@ -80,7 +81,7 @@ final class CustomTrackingClockSetBackTests: XCTestCase {
     /// The clock is set back into a session that has ended: the custom event takes the current session.
     func testEventInEndedSessionTakesCurrent() throws {
         let session = try XCTUnwrap(session)
-        let currentSessionId = session.currentSessionId
+        let currentSessionId = try XCTUnwrap(session.currentSessionId)
         XCTAssertNotEqual(currentSessionId, Self.endedSessionId)
 
         // The clock is set back into the session that has ended.
@@ -95,7 +96,7 @@ final class CustomTrackingClockSetBackTests: XCTestCase {
     /// The clock is set back to before any session existed: the custom event takes the current session.
     func testEventBeforeFirstSessionTakesCurrent() throws {
         let session = try XCTUnwrap(session)
-        let currentSessionId = session.currentSessionId
+        let currentSessionId = try XCTUnwrap(session.currentSessionId)
 
         // The clock is set back to a time before any session existed.
         let trackedAt = Date().addingTimeInterval(-3_600)
