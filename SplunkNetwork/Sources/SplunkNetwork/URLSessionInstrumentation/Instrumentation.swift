@@ -93,6 +93,7 @@ final class NetworkInstrumentationManager {
 
                 // Swizzle task creation methods for trace context injection
                 swizzleURLSessionTaskCreation()
+                swizzleWebSocketTaskCreation()
 
                 hasSwizzled = true
             }

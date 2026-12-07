@@ -46,31 +46,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         //            .networkInstrumentation(enabled: true)
         //            .build()
 
-        let endpointConfig = EndpointConfiguration(
-            realm: "realm",
-            rumAccessToken: "token"
-        )
-        let agentConfig = AgentConfiguration(
-            endpoint: endpointConfig,
-            appName: "AgentTestApp",
-            deploymentEnvironment: "dev"
-        )
-        .enableDebugLogging(true)
-        .globalAttributes(
-            MutableAttributes(dictionary: [
-                "teststring": .string("value"),
-                "testint": .int(100)
-            ])
-        )
-        .spanInterceptor { spanData in
-            var attributes = spanData.attributes
-            attributes["test_attribute"] = AttributeValue("test_value")
+        let environment = ProcessInfo.processInfo.environment
+        let testTraceEndpoint = environment["AGENT_TEST_TRACE_ENDPOINT"].flatMap { URL(string: $0) }
+        let isWebSocketCheck = environment["AGENT_TEST_WEBSOCKET_ACCEPT_URL"] != nil || environment["AGENT_TEST_WEBSOCKET_REJECT_URL"] != nil
+        let endpointConfig =
+            testTraceEndpoint.map { EndpointConfiguration(trace: $0) }
+            ?? rumEndpointFromEnvironment(environment)
 
-            var modifiedSpan = spanData
-            modifiedSpan.settingAttributes(attributes)
-
-            return modifiedSpan
-        }
+        let agentConfig = makeAgentConfiguration(endpoint: endpointConfig, isWebSocketCheck: isWebSocketCheck, useLocalCollector: testTraceEndpoint != nil)
         let networkConfig = NetworkInstrumentationConfiguration(
             capturedRequestHeaders: ["Accept", "Content-Type", "X-Request-ID"],
             capturedResponseHeaders: ["Content-Type", "X-Request-ID", "Server"]
@@ -83,20 +66,77 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             )
         }
         catch {
-            print("Unable to start the Splunk agent, error: \(error)")
+            print("Unable to start the Splunk agent. Check the endpoint in the local Xcode Run scheme.")
         }
 
         // Navigation Instrumentation
         SplunkRum.shared.navigation.preferences.enableAutomatedTracking = true
 
         // Start session replay
-        SplunkRum.shared.sessionReplay.start()
+        if testTraceEndpoint == nil, !isWebSocketCheck {
+            SplunkRum.shared.sessionReplay.start()
+        }
 
         // API to update Global Attributes
         SplunkRum.shared.globalAttributes.setBool(true, for: "isWorkingHard")
         SplunkRum.shared.globalAttributes[string: "secret"] = "Red bull"
 
+        runWebSocketHandshakeChecks(environment: environment)
+
         return true
+    }
+
+    private func makeAgentConfiguration(endpoint: EndpointConfiguration?, isWebSocketCheck: Bool, useLocalCollector: Bool) -> AgentConfiguration {
+        AgentConfiguration(
+            endpoint: endpoint,
+            appName: "AgentTestApp",
+            deploymentEnvironment: "dev"
+        )
+        .enableDebugLogging(!useLocalCollector && !isWebSocketCheck)
+        .globalAttributes(
+            MutableAttributes(dictionary: [
+                "teststring": .string("value"),
+                "testint": .int(100)
+            ])
+        )
+        .spanInterceptor { spanData in
+            if isWebSocketCheck, spanData.name == "WebSocket connect" {
+                let sessionID = spanData.attributes["session.id"]?.description ?? "unavailable"
+                let httpStatus = spanData.attributes["http.response.status_code"]?.description ?? "unavailable"
+                NSLog("WebSocket check session=%@ span=%@ status=%@", sessionID, spanData.spanId.hexString, httpStatus)
+            }
+
+            var attributes = spanData.attributes
+            attributes["test_attribute"] = AttributeValue("test_value")
+
+            var modifiedSpan = spanData
+            modifiedSpan.settingAttributes(attributes)
+
+            return modifiedSpan
+        }
+    }
+
+    private func rumEndpointFromEnvironment(_ environment: [String: String]) -> EndpointConfiguration? {
+        guard let realm = environment["SPLUNK_RUM_REALM"], !realm.isEmpty,
+            let token = environment["SPLUNK_RUM_ACCESS_TOKEN"], !token.isEmpty
+        else {
+            return nil
+        }
+
+        return EndpointConfiguration(realm: realm, rumAccessToken: token)
+    }
+
+    /// Set these URLs in the local Xcode Run scheme to exercise the two handshake outcomes.
+    private func runWebSocketHandshakeChecks(environment: [String: String]) {
+        if let value = environment["AGENT_TEST_WEBSOCKET_ACCEPT_URL"], let url = URL(string: value) {
+            let session = URLSession(configuration: .ephemeral, delegate: WebSocketTestDelegate(), delegateQueue: nil)
+            session.webSocketTask(with: url, protocols: ["agent-test"]).resume()
+            session.finishTasksAndInvalidate()
+        }
+
+        if let value = environment["AGENT_TEST_WEBSOCKET_REJECT_URL"], let url = URL(string: value) {
+            URLSession.shared.webSocketTask(with: URLRequest(url: url)).resume()
+        }
     }
 
     func application(
@@ -107,5 +147,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Called when a new scene session is being created.
         // Use this method to select a configuration to create the new scene with.
         UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+    }
+}
+
+private final class WebSocketTestDelegate: NSObject, URLSessionWebSocketDelegate {
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
+        NSLog("AgentTestApp WebSocket handshake opened")
     }
 }
