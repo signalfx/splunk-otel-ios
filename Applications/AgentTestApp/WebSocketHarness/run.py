@@ -93,8 +93,9 @@ def collect_events(server, launch, timeout):
             events.append(server.events.get(timeout=0.2))
         except Empty:
             continue
-        if settle_until is None and any(event["kind"] == "close" for event in events):
-            if sum(event["kind"] == "span" for event in events) >= 2:
+        if settle_until is None:
+            counts = Counter(event["kind"] for event in events)
+            if counts["close"] and counts["parent"] and counts["span"] >= 2:
                 settle_until = time.monotonic() + 2
     return events
 
@@ -151,27 +152,43 @@ def run_app(app, device_id, app_key, environment, log, timeout):
 def verify(order, events, console):
     startup = re.findall(r"WebSocket matrix (AppDynamics init returned|Splunk install returned|AppDynamics app key missing)", console)
     handshakes = [event["status"] for event in events if event["kind"] == "handshake"]
-    spans = [(event["http_status"], event["otel_status"]) for event in events if event["kind"] == "span"]
+    exported = [event for event in events if event["kind"] == "span"]
+    spans = [(event["http_status"], event["otel_status"]) for event in exported]
+    parents = [event for event in events if event["kind"] == "parent"]
+    linked_to_parent = len(parents) == 1 and len(exported) == 2 and all(
+        (event["trace_id"], event["parent_span_id"]) == (parents[0]["trace_id"], parents[0]["span_id"]) for event in exported
+    )
     close_time = next((event["time_ns"] for event in events if event["kind"] == "close"), None)
     open_end_time = next(
-        (event["end_time_ns"] for event in events if event["kind"] == "span" and event["http_status"] == 101),
+        (event["end_time_ns"] for event in exported if event["http_status"] == 101),
         None,
     )
     ended_before_close = open_end_time is not None and close_time is not None and open_end_time < close_time
-    did_open = "AgentTestApp WebSocket handshake opened" in console
+    task_delegate_open = console.count("AgentTestApp WebSocket task delegate received didOpen") == 1
+    session_delegate_open = "AgentTestApp WebSocket session delegate received didOpen" in console
+    task_delegate_metrics = console.count("AgentTestApp WebSocket task delegate received rejection metrics") == 1
+    session_delegate_completion = console.count("AgentTestApp WebSocket session delegate received rejection completion") == 1
     passed = (
         startup == MARKERS[order]
         and sorted(handshakes) == [101, 403]
         and Counter(spans) == Counter(EXPECTED_SPANS)
         and ended_before_close
-        and did_open
+        and linked_to_parent
+        and task_delegate_open
+        and not session_delegate_open
+        and task_delegate_metrics
+        and session_delegate_completion
     )
     return {
         "startup": startup,
         "handshakes": handshakes,
         "spans": spans,
         "successful_span_ended_before_close": ended_before_close,
-        "session_delegate_received_did_open": did_open,
+        "spans_linked_to_test_parent": linked_to_parent,
+        "task_delegate_received_did_open": task_delegate_open,
+        "session_delegate_received_did_open": session_delegate_open,
+        "task_delegate_received_rejection_metrics": task_delegate_metrics,
+        "session_delegate_received_rejection_completion": session_delegate_completion,
         "passed": passed,
     }
 

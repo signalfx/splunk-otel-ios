@@ -128,15 +128,29 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     /// Set these URLs in the local Xcode Run scheme to exercise the two handshake outcomes.
     private func runWebSocketHandshakeChecks(environment: [String: String]) {
-        if let value = environment["AGENT_TEST_WEBSOCKET_ACCEPT_URL"], let url = URL(string: value) {
-            let session = URLSession(configuration: .ephemeral, delegate: WebSocketTestDelegate(), delegateQueue: nil)
-            session.webSocketTask(with: url, protocols: ["agent-test"]).resume()
-            session.finishTasksAndInvalidate()
+        let acceptURL = environment["AGENT_TEST_WEBSOCKET_ACCEPT_URL"].flatMap { URL(string: $0) }
+        let rejectURL = environment["AGENT_TEST_WEBSOCKET_REJECT_URL"].flatMap { URL(string: $0) }
+        guard acceptURL != nil || rejectURL != nil else {
+            return
         }
 
-        if let value = environment["AGENT_TEST_WEBSOCKET_REJECT_URL"], let url = URL(string: value) {
-            URLSession.shared.webSocketTask(with: URLRequest(url: url)).resume()
+        let session = URLSession(configuration: .ephemeral, delegate: WebSocketTestSessionDelegate(), delegateQueue: nil)
+        let tracer = OpenTelemetry.instance.tracerProvider.get(instrumentationName: "AgentTestApp")
+        let parent = tracer.spanBuilder(spanName: "AgentTestApp WebSocket test parent")
+        parent.withActiveSpan { _ in
+            if let acceptURL {
+                let task = session.webSocketTask(with: acceptURL, protocols: ["agent-test"])
+                task.delegate = WebSocketTestTaskDelegate()
+                task.resume()
+            }
+
+            if let rejectURL {
+                let task = session.webSocketTask(with: URLRequest(url: rejectURL))
+                task.delegate = WebSocketTestTaskDelegate()
+                task.resume()
+            }
         }
+        session.finishTasksAndInvalidate()
     }
 
     func application(
@@ -150,8 +164,26 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-private final class WebSocketTestDelegate: NSObject, URLSessionWebSocketDelegate {
+private final class WebSocketTestTaskDelegate: NSObject, URLSessionWebSocketDelegate {
     func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
-        NSLog("AgentTestApp WebSocket handshake opened")
+        NSLog("AgentTestApp WebSocket task delegate received didOpen")
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didFinishCollecting _: URLSessionTaskMetrics) {
+        if (task.response as? HTTPURLResponse)?.statusCode == 403 {
+            NSLog("AgentTestApp WebSocket task delegate received rejection metrics")
+        }
+    }
+}
+
+private final class WebSocketTestSessionDelegate: NSObject, URLSessionWebSocketDelegate {
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
+        NSLog("AgentTestApp WebSocket session delegate received didOpen")
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if (task.response as? HTTPURLResponse)?.statusCode == 403, error != nil {
+            NSLog("AgentTestApp WebSocket session delegate received rejection completion")
+        }
     }
 }

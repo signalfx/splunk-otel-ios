@@ -20,6 +20,9 @@ import ObjectiveC.runtime
 import OpenTelemetryApi
 @_spi(SplunkInternal) import SplunkCommon
 
+/// Only the address of this byte is used as the associated-object key.
+private var webSocketHandshakeKey: UInt8 = 0
+
 private enum WebSocketTelemetry {
     static let spanName = "WebSocket connect"
     static let protocolName = "websocket"
@@ -73,14 +76,15 @@ private func observeWebSocketHandshake(_ task: URLSessionWebSocketTask, url: URL
         !module.getIgnoreURLs().matches(url: url),
         !shouldExcludeURL(url, excludedEndpoints: module.excludedEndpoints ?? []),
         session.configuration.identifier == nil,
-        task.delegate == nil,
+        objc_getAssociatedObject(task, &webSocketHandshakeKey) == nil,
         let taskClass = object_getClass(task),
         WebSocketResumeHooks.shared.install(on: taskClass)
     else {
         return
     }
 
-    task.delegate = WebSocketHandshakeObserver(url: url, sessionDelegate: session.delegate as? URLSessionTaskDelegate)
+    let handshake = WebSocketHandshake(url: url, sessionDelegate: session.delegate as? URLSessionTaskDelegate)
+    objc_setAssociatedObject(task, &webSocketHandshakeKey, handshake, .OBJC_ASSOCIATION_RETAIN)
 }
 
 /// Installs a class-local hook on each concrete task class seen by the factories.
@@ -106,7 +110,8 @@ private final class WebSocketResumeHooks {
 
         let original = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (URLSessionTask, Selector) -> Void).self)
         let hook: @convention(block) (URLSessionTask) -> Void = { task in
-            (task.delegate as? WebSocketHandshakeObserver)?.start()
+            let handshake = objc_getAssociatedObject(task, &webSocketHandshakeKey) as? WebSocketHandshake
+            handshake?.start(task: task)
             original(task, selector)
         }
         class_replaceMethod(taskClass, selector, imp_implementationWithBlock(hook), method_getTypeEncoding(method))
@@ -115,15 +120,12 @@ private final class WebSocketResumeHooks {
     }
 }
 
-/// Foundation retains the task-specific observer until completion.
-///
-/// The lock protects handshake state across resume and delegate queues. Session delegate
-/// callbacks are forwarded on Foundation's queue after Splunk records the handshake outcome.
-private final class WebSocketHandshakeObserver: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+/// Keeps handshake state on the task so assigning a delegate after creation does not replace it.
+private final class WebSocketHandshake {
     private let url: URL
     private weak var sessionDelegate: URLSessionTaskDelegate?
     private let lock = NSLock()
-    private var startedAt: Date?
+    private var startContext: (time: Date, parent: SpanContext?)?
     private var finished = false
 
     init(url: URL, sessionDelegate: URLSessionTaskDelegate?) {
@@ -131,28 +133,27 @@ private final class WebSocketHandshakeObserver: NSObject, URLSessionWebSocketDel
         self.sessionDelegate = sessionDelegate
     }
 
-    func start() {
+    func start(task: URLSessionTask) {
         lock.lock()
         defer { lock.unlock() }
 
-        if startedAt == nil {
-            startedAt = Date()
+        guard startContext == nil, task.state == .suspended else {
+            return
         }
+
+        startContext = (Date(), OpenTelemetry.instance.contextProvider.activeSpan?.context)
+        // Install before resuming so Foundation still allows changing the delegate.
+        // The lock keeps concurrent resumes from starting before delegate installation.
+        task.delegate = WebSocketHandshakeObserver(
+            handshake: self,
+            taskDelegate: task.delegate,
+            sessionDelegate: sessionDelegate
+        )
     }
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol negotiatedProtocol: String?) {
-        finish(task: webSocketTask, opened: true, error: nil)
-        (sessionDelegate as? URLSessionWebSocketDelegate)?.urlSession?(session, webSocketTask: webSocketTask, didOpenWithProtocol: negotiatedProtocol)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        finish(task: task, opened: false, error: error)
-        sessionDelegate?.urlSession?(session, task: task, didCompleteWithError: error)
-    }
-
-    private func finish(task: URLSessionTask, opened: Bool, error: Error?) {
+    func finish(task: URLSessionTask, opened: Bool, error: Error?) {
         lock.lock()
-        guard !finished, let startedAt else {
+        guard !finished, let startContext else {
             lock.unlock()
             return
         }
@@ -168,10 +169,17 @@ private final class WebSocketHandshakeObserver: NSObject, URLSessionWebSocketDel
             instrumentationName: NetworkInstrumentationConstants.instrumentationName,
             instrumentationVersion: module.sharedState?.agentVersion
         )
-        let span = tracer.spanBuilder(spanName: WebSocketTelemetry.spanName)
+        let builder = tracer.spanBuilder(spanName: WebSocketTelemetry.spanName)
             .setSpanKind(spanKind: .client)
-            .setStartTime(time: startedAt)
-            .startSpan()
+            .setStartTime(time: startContext.time)
+        if let parent = startContext.parent {
+            builder.setParent(parent)
+        }
+        else {
+            builder.setNoParent()
+        }
+
+        let span = builder.startSpan()
 
         span.clearAndSetAttribute(key: NetworkSpanAttributeKeys.component, value: NetworkSpanAttributeValues.component)
         span.clearAndSetAttribute(key: SemanticConventions.Network.protocolName, value: WebSocketTelemetry.protocolName)
@@ -191,20 +199,68 @@ private final class WebSocketHandshakeObserver: NSObject, URLSessionWebSocketDel
             span.clearAndSetAttribute(key: SemanticConventions.Http.responseStatusCode, value: response.statusCode)
         }
 
-        if opened {
+        recordOutcome(opened: opened, error: error, on: span)
+        span.end()
+    }
+
+    private func recordOutcome(opened: Bool, error: Error?, on span: Span) {
+        guard !opened else {
             span.status = .ok
-        }
-        else {
-            let urlError = error as? URLError
-            let cancelled = urlError?.code == .cancelled
-            let errorType = urlError.map { String($0.code.rawValue) } ?? WebSocketTelemetry.handshakeFailed
-            span.clearAndSetAttribute(key: SemanticConventions.Error.type, value: cancelled ? WebSocketTelemetry.cancelled : errorType)
-            if !cancelled {
-                span.clearAndSetAttribute(key: NetworkSpanAttributeKeys.error, value: true)
-                span.status = .error(description: WebSocketTelemetry.handshakeFailed)
-            }
+            return
         }
 
-        span.end()
+        let urlError = error as? URLError
+        let cancelled = urlError?.code == .cancelled
+        let errorType = urlError.map { String($0.code.rawValue) } ?? WebSocketTelemetry.handshakeFailed
+        span.clearAndSetAttribute(key: SemanticConventions.Error.type, value: cancelled ? WebSocketTelemetry.cancelled : errorType)
+        if !cancelled {
+            span.clearAndSetAttribute(key: NetworkSpanAttributeKeys.error, value: true)
+            span.status = .error(description: WebSocketTelemetry.handshakeFailed)
+        }
+    }
+}
+
+
+/// Intercepts handshake callbacks while preserving the task delegate's precedence.
+///
+/// Foundation owns this observer through task completion and dispatches callbacks on its
+/// delegate queue. The forwarded delegates are set once and handshake state uses a lock.
+private final class WebSocketHandshakeObserver: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    private let handshake: WebSocketHandshake
+    /// Preserves Foundation's strong retention of the application's task delegate.
+    private let taskCallbackTarget: URLSessionTaskDelegate?
+    private weak var sessionDelegate: URLSessionTaskDelegate?
+
+    init(handshake: WebSocketHandshake, taskDelegate: URLSessionTaskDelegate?, sessionDelegate: URLSessionTaskDelegate?) {
+        self.handshake = handshake
+        taskCallbackTarget = taskDelegate
+        self.sessionDelegate = sessionDelegate
+    }
+
+    override func responds(to selector: Selector?) -> Bool {
+        super.responds(to: selector) || taskCallbackTarget?.responds(to: selector) == true
+    }
+
+    override func forwardingTarget(for selector: Selector?) -> Any? {
+        if let taskCallbackTarget, taskCallbackTarget.responds(to: selector) {
+            return taskCallbackTarget
+        }
+
+        // Foundation sends optional methods that the task delegate does not handle
+        // to the session delegate.
+        return super.forwardingTarget(for: selector)
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol negotiatedProtocol: String?) {
+        handshake.finish(task: webSocketTask, opened: true, error: nil)
+        let taskCallback = (taskCallbackTarget as? URLSessionWebSocketDelegate)?.urlSession(_:webSocketTask:didOpenWithProtocol:)
+        let sessionCallback = (sessionDelegate as? URLSessionWebSocketDelegate)?.urlSession(_:webSocketTask:didOpenWithProtocol:)
+        (taskCallback ?? sessionCallback)?(session, webSocketTask, negotiatedProtocol)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        handshake.finish(task: task, opened: false, error: error)
+        let callback = taskCallbackTarget?.urlSession(_:task:didCompleteWithError:) ?? sessionDelegate?.urlSession(_:task:didCompleteWithError:)
+        callback?(session, task, error)
     }
 }

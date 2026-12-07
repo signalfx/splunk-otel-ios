@@ -23,6 +23,7 @@ from queue import Queue
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 SUBPROTOCOL = "agent-test"
 SPAN_NAME = "WebSocket connect"
+PARENT_SPAN_NAME = "AgentTestApp WebSocket test parent"
 
 
 class HandshakeServer(ThreadingHTTPServer):
@@ -99,7 +100,7 @@ class HandshakeHandler(BaseHTTPRequestHandler):
             return
 
         for span in spans:
-            self.server.report("span", **span)
+            self.server.report(**span)
         self.reply(200, b"{}")
 
 
@@ -107,16 +108,22 @@ def websocket_spans(payload):
     for resource in payload.get("resourceSpans", []):
         for scope in resource.get("scopeSpans", []):
             for span in scope.get("spans", []):
+                if span.get("name") == PARENT_SPAN_NAME:
+                    yield {"kind": "parent", "trace_id": span["traceId"], "span_id": span["spanId"]}
+                    continue
                 if span.get("name") != SPAN_NAME:
                     continue
 
-                # Retain only the fields needed for assertions, with no raw payloads or IDs.
+                # Retain only the fields needed to check the outcome, duration, and parent.
                 http_status = next(
                     (attr["value"].get("intValue") for attr in span.get("attributes", []) if attr["key"] == "http.response.status_code"),
                     None,
                 )
                 yield {
+                    "kind": "span",
                     "http_status": int(http_status) if http_status is not None else None,
                     "otel_status": span.get("status", {}).get("code", 0),
                     "end_time_ns": int(span["endTimeUnixNano"]),
+                    "trace_id": span["traceId"],
+                    "parent_span_id": span.get("parentSpanId"),
                 }

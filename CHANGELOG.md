@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+* When network instrumentation is enabled, the agent now records a `WebSocket connect` span by default for successful and failed handshakes on Foundation `URLSessionWebSocketTask` instances created after agent installation. The span reports the handshake outcome and HTTP status when available. Coverage is limited to Foundation handshakes and excludes WebSocket messages, connection lifetime, Network.framework, and web views. DEMRUM-7466
+
 ### Changed
 
 * Calling `integrateWithBrowserRum(_:)` again on an instrumented web view now gives the open page the current session. The SDK does not change the web view's user scripts. DEMRUM-6858
