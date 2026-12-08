@@ -242,6 +242,23 @@ final class EventsReplayChunkTests: XCTestCase {
         XCTAssertEqual(dataEvent.sessionId, Self.earlierSessionId)
     }
 
+    func testReplayChunkCanBelongToSessionEntirelyInsideItsMillisecond() throws {
+        let startMs = Int((Date().timeIntervalSince1970 - 60) * 1_000)
+        let start = Date(timeIntervalSince1970: Double(startMs) / 1_000)
+        let interior = SessionItem(id: Self.earlierSessionId, start: start + 0.0002, closed: true, end: start + 0.0008)
+        let next = SessionItem(id: "next", start: Date(timeIntervalSince1970: Double(startMs + 1) / 1_000), closed: true)
+        let fixture = try makeFixture(storedSessions: [next, interior])
+        let metadata = CiscoSessionReplay.Metadata(startUnixMs: startMs, endUnixMs: startMs + 1)
+        let sent = expectation(description: "The agent sends the chunk under the interior session")
+        fixture.module.onDelete = { _ in sent.fulfill() }
+
+        fixture.module.publish(metadata: metadata, data: Data([0x01]))
+        wait(for: [sent], timeout: 5)
+
+        let event = try XCTUnwrap(fixture.eventManager.sessionReplayProcessor.storedLastProcessedEvent as? SessionReplayDataEvent)
+        XCTAssertEqual(event.sessionId, Self.earlierSessionId)
+    }
+
     /// A session whose window ends before the chunk's millisecond does not cover the chunk.
     func testReplayChunkAfterSessionsLastMillisecondIsKept() throws {
         let startMs = Int((Date().timeIntervalSince1970 - 60) * 1_000)
@@ -344,17 +361,12 @@ final class EventsReplayChunkTests: XCTestCase {
         return Fixture(agent: agent, session: session, module: module, eventManager: eventManager)
     }
 
-    /// An earlier session, two minutes old, whose lookup window ends at the given time since 1970.
+    /// An earlier session, two minutes old, whose stored end bounds its window at the given time since 1970.
     private func makeSessionWindowFixture(endingAt windowEnd: TimeInterval) throws -> Fixture {
         let sessionStart = Date().addingTimeInterval(-120)
-        let fixture = try makeFixture(storedSessions: [Self.earlierSession(startingAt: sessionStart)])
+        let earlier = SessionItem(id: Self.earlierSessionId, start: sessionStart, closed: true, end: Date(timeIntervalSince1970: windowEnd))
 
-        // `DefaultSession.session(for:)` accepts a session while start + length + refresh + tolerance > time
-        let session = fixture.session
-        let slack = DefaultSession.deadlineTolerance
-        session.testMaxSessionLength = Date(timeIntervalSince1970: windowEnd).timeIntervalSince(sessionStart) - slack
-
-        return fixture
+        return try makeFixture(storedSessions: [earlier])
     }
 
     /// Publishes a chunk straight to the event manager and returns its answer to the module.
