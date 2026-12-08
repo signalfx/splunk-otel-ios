@@ -354,7 +354,7 @@ limitations under the License.
 
         @Test
         func noApplicationObjectReadsUnknown() {
-            #expect(DefaultSession.applicationActivity(of: nil) == .unknown)
+            #expect(DefaultSession.applicationActivity(onMainThread: true) { nil } == .unknown)
         }
 
         /// The test process has no application object, as a SwiftUI `App.init` has none.
