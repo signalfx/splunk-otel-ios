@@ -15,10 +15,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import ADEUMInstrumentation
 import OpenTelemetryApi
 import SplunkAgent
 import SplunkNetwork
 import UIKit
+
+// Set APPD_STARTUP_ORDER in the AgentTestApp target's Build Settings, then rebuild.
+// - APPD_FIRST: Initialize AppDynamics before calling SplunkRum.install.
+// - APPD_SECOND: Initialize AppDynamics after the SplunkRum.install call.
+// - APPD_DISABLED (default): Run the Splunk baseline without initializing AppDynamics.
+// For either enabled mode, set APPDYNAMICS_EUM_APP_KEY in the local Xcode scheme under Run > Arguments.
+#if !APPD_FIRST && !APPD_SECOND && !APPD_DISABLED
+    #error("Set APPD_STARTUP_ORDER to APPD_FIRST, APPD_SECOND, or APPD_DISABLED.")
+#endif
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -26,7 +36,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // MARK: - Application lifecycle
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        #if APPD_FIRST
+            startAppDynamicsIfConfigured()
+        #endif
 
         // Alternative deprecated Builder setup
         //        let builder = SplunkRumBuilder(
@@ -46,12 +58,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         //            .networkInstrumentation(enabled: true)
         //            .build()
 
-        let endpointConfig = EndpointConfiguration(
-            realm: "realm",
-            rumAccessToken: "token"
-        )
         let agentConfig = AgentConfiguration(
-            endpoint: endpointConfig,
+            endpoint: splunkEndpointFromEnvironment(),
             appName: "AgentTestApp",
             deploymentEnvironment: "dev"
         )
@@ -83,8 +91,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             )
         }
         catch {
-            print("Unable to start the Splunk agent, error: \(error)")
+            // Configuration errors can include the supplied RUM access token.
+            print("Unable to start the Splunk agent. Check the local Run scheme and endpoint configuration.")
         }
+
+        #if APPD_SECOND
+            startAppDynamicsIfConfigured()
+        #endif
 
         // Navigation Instrumentation
         SplunkRum.shared.navigation.preferences.enableAutomatedTracking = true
@@ -98,6 +111,33 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
         return true
     }
+
+    private func splunkEndpointFromEnvironment() -> EndpointConfiguration? {
+        // Set both variables in the local Xcode scheme under Run > Arguments > Environment Variables.
+        let environment = ProcessInfo.processInfo.environment
+        guard
+            let realm = environment["SPLUNK_RUM_REALM"], !realm.isEmpty,
+            let token = environment["SPLUNK_RUM_ACCESS_TOKEN"], !token.isEmpty
+        else {
+            print("Splunk endpoint deferred. Set SPLUNK_RUM_REALM and SPLUNK_RUM_ACCESS_TOKEN in the local Xcode Run scheme.")
+            return nil
+        }
+
+        return EndpointConfiguration(realm: realm, rumAccessToken: token)
+    }
+
+    #if APPD_FIRST || APPD_SECOND
+        private func startAppDynamicsIfConfigured() {
+            guard let appKey = ProcessInfo.processInfo.environment["APPDYNAMICS_EUM_APP_KEY"], !appKey.isEmpty else {
+                print("AppDynamics startup skipped. Set APPDYNAMICS_EUM_APP_KEY in the local Xcode Run scheme.")
+                return
+            }
+
+            let configuration = ADEumAgentConfiguration(appKey: appKey)
+            configuration.crashReportingEnabled = false
+            ADEumInstrumentation.initWith(configuration)
+        }
+    #endif
 
     func application(
         _: UIApplication,

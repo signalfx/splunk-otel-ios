@@ -168,7 +168,7 @@ func swizzleDownloadTaskCreationMethod(
 ///
 /// The span starts at creation time because `traceparent` header injection requires a
 /// valid `SpanContext` before the request is sent. Actual network activity begins when
-/// the task is resumed; `splunkSwizzledResume` records an `http.request.started` event
+/// the task is resumed; the resume hook records an `http.request.started` event
 /// so downstream systems can compute accurate network duration.
 func createInstrumentedDataTask(
     session: URLSession,
