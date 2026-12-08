@@ -23,6 +23,13 @@ import SplunkCommon
 
 public class OTLPLogToSpanExporter: LogRecordExporter {
 
+    // MARK: - Span creation context
+
+    /// The explicit session field carried by the log, including an empty string for absence.
+    @TaskLocal
+    static var selectedSessionId: String?
+
+
     // MARK: - Private properties
 
     private let agentVersion: String
@@ -90,13 +97,26 @@ public class OTLPLogToSpanExporter: LogRecordExporter {
                 continue
             }
 
-            let span =
-                tracer
-                .spanBuilder(spanName: spanName)
-                .setStartTime(time: log.timestamp)
-                .startSpan()
+            let builder = tracer.spanBuilder(spanName: spanName).setStartTime(time: log.timestamp)
+            let sessionKey = SessionAttributeKeys.sessionId
+            let sessionId: String?
+            if case let .string(value)? = log.attributes[sessionKey] {
+                sessionId = value
+                // Reserve the field before runtime attributes or the log payload fill the span.
+                _ = builder.setAttribute(key: sessionKey, value: .string(value))
+            }
+            else {
+                sessionId = nil
+            }
 
-            for (key, value) in log.attributes {
+            let span = Self.$selectedSessionId.withValue(sessionId) {
+                builder.startSpan()
+            }
+            if let sessionId {
+                span.setAttribute(key: sessionKey, value: .string(sessionId))
+            }
+
+            for (key, value) in log.attributes where key != sessionKey || sessionId == nil {
                 span.setAttribute(key: key, value: value)
             }
 
