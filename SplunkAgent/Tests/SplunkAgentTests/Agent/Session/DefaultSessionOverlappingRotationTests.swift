@@ -36,9 +36,14 @@ extension DefaultSessionTests {
     /// because they are posted from different queues.
     func testOverlappingRotationsAnnounceTheirOwnSessions() throws {
         let storage = PausingKeyValueStorage()
-        let session = DefaultSession(sessionsModel: SessionsModel(storage: storage))
+        let session = DefaultSession(
+            sessionsModel: SessionsModel(storage: storage),
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
+        )
+        session.activate()
         let recorder = SessionResetRecorder()
-        let firstId = session.currentSessionId
+        let firstId = try XCTUnwrap(session.currentSessionId)
 
         storage.pauseNextUpdate()
         let firstRotated = expectation(description: "First rotation returned")
@@ -65,7 +70,7 @@ extension DefaultSessionTests {
 
         let didResets = recorder.didResets(naming: [firstId])
         let secondId = try XCTUnwrap(didResets.first?.sessionId, "The first rotation was not announced.")
-        let thirdId = session.currentSessionId
+        let thirdId = try XCTUnwrap(session.currentSessionId)
         XCTAssertNotEqual(secondId, thirdId)
         let ids: Set = [firstId, secondId, thirdId]
         let posts = recorder.posts(naming: ids)
@@ -92,7 +97,7 @@ extension DefaultSessionTests {
     func testRotationDuringWillResetOfSameSessionDoesNothing() throws {
         let session = try DefaultSessionTestBuilder.build(named: "rotationDuringWillResetTest")
         let recorder = SessionResetRecorder()
-        let closingId = session.currentSessionId
+        let closingId = try XCTUnwrap(session.currentSessionId)
         var observerSawSessionId: String?
         let observer = NotificationCenter.default.addObserver(
             forName: DefaultSession.sessionWillResetNotification,
@@ -109,7 +114,7 @@ extension DefaultSessionTests {
         defer { NotificationCenter.default.removeObserver(observer) }
 
         session.rotateSession(previousSessionId: closingId)
-        let newId = session.currentSessionId
+        let newId = try XCTUnwrap(session.currentSessionId)
 
         XCTAssertEqual(observerSawSessionId, closingId, "The observer's rotation did not replace the session.")
         XCTAssertEqual(
@@ -127,7 +132,7 @@ extension DefaultSessionTests {
     func testRotationDoesNothingWhenWillResetObserverReplacedTheSession() throws {
         let session = try DefaultSessionTestBuilder.build(named: "replacedDuringWillResetTest")
         let recorder = SessionResetRecorder()
-        let closingId = session.currentSessionId
+        let closingId = try XCTUnwrap(session.currentSessionId)
         var replacementId: String?
         let observer = NotificationCenter.default.addObserver(
             forName: DefaultSession.sessionWillResetNotification,
@@ -138,8 +143,10 @@ extension DefaultSessionTests {
                 return
             }
 
-            replacementId = session.accessQueue.sync {
-                session.replaceCurrentSessionLocked(previousSessionId: nil, screenName: nil).id
+            replacementId = session.synchronized {
+                session.closeCurrentSessionLocked(at: Date())
+
+                return session.createSessionLocked(at: Date(), previousSessionId: nil, screenName: nil).id
             }
         }
         defer { NotificationCenter.default.removeObserver(observer) }

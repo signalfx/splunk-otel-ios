@@ -26,9 +26,36 @@ import XCTest
 
 extension NetworkRequestSessionTests {
 
+    func testRotationDuringSamplingKeepsStartingSession() throws {
+        let fixture = try makeFixture()
+        bringToForeground(fixture)
+        let firstId = try XCTUnwrap(fixture.session.currentSessionId)
+        let method = "HEAD"
+        let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
+        let rotation = installSamplingAction(for: method, on: tracerProvider) { [session = fixture.session] attributes in
+            XCTAssertEqual(attributes[NetworkSpanAttributeKeys.sessionId], .string(firstId))
+            session.rotateSession()
+            return nil
+        }
+
+        let request = startHeldRequest(path: "/rotated-during-sampling", method: method, in: fixture)
+        let span = try XCTUnwrap(getCreationSpan(for: request.task))
+        XCTAssertTrue(rotation.didRun)
+        XCTAssertNotEqual(fixture.session.currentSessionId, firstId)
+
+        guard finish([request], in: fixture) else {
+            return
+        }
+
+        exportBufferedSpans(of: fixture)
+
+        try assertExportedSession(firstId, for: span.context.spanId, in: fixture)
+    }
+
     func testNestedAndManualSpansUseTheirOwnSession() throws {
         let fixture = try makeFixture()
-        let firstId = fixture.session.currentSessionId
+        bringToForeground(fixture)
+        let firstId = try XCTUnwrap(fixture.session.currentSessionId)
         let method = "HEAD"
         let spanName = NetworkInstrumentationConstants.httpSpanNamePrefix + method
         let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
@@ -53,7 +80,7 @@ extension NetworkRequestSessionTests {
 
         let outer = startHeldRequest(path: "/outer-request", method: method, in: fixture)
         let outerSpan = try XCTUnwrap(getCreationSpan(for: outer.task))
-        let secondId = fixture.session.currentSessionId
+        let secondId = try XCTUnwrap(fixture.session.currentSessionId)
         XCTAssertTrue(rotation.didRun)
         XCTAssertNotEqual(secondId, firstId)
 
@@ -69,7 +96,8 @@ extension NetworkRequestSessionTests {
 
     func testCapturedSessionKeepsOnlySlot() throws {
         let fixture = try makeFixture()
-        let firstId = fixture.session.currentSessionId
+        bringToForeground(fixture)
+        let firstId = try XCTUnwrap(fixture.session.currentSessionId)
         let method = "HEAD"
         let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
         let originalLimits = tracerProvider.getActiveSpanLimits()
@@ -79,9 +107,14 @@ extension NetworkRequestSessionTests {
         let rotation = installSamplingAction(for: method, on: tracerProvider) { [session = fixture.session] attributes in
             XCTAssertEqual(attributes, [NetworkSpanAttributeKeys.sessionId: .string(firstId)])
             session.rotateSession()
+            guard let secondId = session.currentSessionId else {
+                XCTFail("The sampler did not create a replacement session")
+                return nil
+            }
+
             return SpanSamplingActionSampler.Result(
                 isSampled: true,
-                attributes: [NetworkSpanAttributeKeys.sessionId: .string(session.currentSessionId)]
+                attributes: [NetworkSpanAttributeKeys.sessionId: .string(secondId)]
             )
         }
 
@@ -102,7 +135,8 @@ extension NetworkRequestSessionTests {
 
     func testSamplingDropDoesNotCarrySessionToLaterSpans() throws {
         let fixture = try makeFixture()
-        let firstId = fixture.session.currentSessionId
+        bringToForeground(fixture)
+        let firstId = try XCTUnwrap(fixture.session.currentSessionId)
         let method = "HEAD"
         let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
         let drop = installSamplingAction(for: method, on: tracerProvider) { [session = fixture.session] attributes in
@@ -118,7 +152,7 @@ extension NetworkRequestSessionTests {
         XCTAssertFalse(droppedSpan.isRecording)
         droppedSpan.end()
         XCTAssertTrue(drop.didRun)
-        let secondId = fixture.session.currentSessionId
+        let secondId = try XCTUnwrap(fixture.session.currentSessionId)
         XCTAssertNotEqual(secondId, firstId)
 
         let spanName = NetworkInstrumentationConstants.httpSpanNamePrefix + method
@@ -135,6 +169,38 @@ extension NetworkRequestSessionTests {
         XCTAssertTrue(exportedSpans(for: droppedURL, in: fixture).isEmpty)
         try assertExportedSession(secondId, for: manualSpan.context.spanId, in: fixture)
         try assertExportedSession(secondId, for: nextSpan.context.spanId, in: fixture)
+    }
+
+    // MARK: - Sampling helpers
+
+    func installSamplingAction(
+        for method: String,
+        on tracerProvider: TracerProviderSdk,
+        action: @escaping ([String: AttributeValue]) -> (any Decision)?
+    ) -> SpanSamplingActionSampler {
+        let original = tracerProvider.getActiveSampler()
+        let sampler = SpanSamplingActionSampler(
+            delegate: original,
+            spanName: NetworkInstrumentationConstants.httpSpanNamePrefix + method,
+            action: action
+        )
+        tracerProvider.updateActiveSampler(sampler)
+        addTeardownBlock { tracerProvider.updateActiveSampler(original) }
+
+        return sampler
+    }
+
+    func assertExportedSession(
+        _ sessionId: String,
+        for spanId: SpanId,
+        in fixture: NetworkSessionFixture,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let exported = fixture.exporter.spans.filter { $0.spanId == spanId }
+        XCTAssertEqual(exported.count, 1, file: file, line: line)
+        let span = try XCTUnwrap(exported.first, file: file, line: line)
+        XCTAssertEqual(span.attributes[NetworkSpanAttributeKeys.sessionId], .string(sessionId), file: file, line: line)
     }
 
     private static func startManualNetworkSpan(named name: String, sessionId: String) -> any Span {

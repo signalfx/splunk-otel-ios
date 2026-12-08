@@ -83,7 +83,9 @@ extension DefaultSession {
     ///
     /// A rotation that runs later than this, because the main thread was blocked or the process was
     /// suspended across the deadline, leaves a gap. A timestamp after the maximum length plus this
-    /// tolerance and before the rotation can be outside the historical lookup window.
+    /// tolerance and before the rotation matches no session, so an event attributed by its
+    /// timestamp, such as a Replay chunk, can have no matching session. A span started in the gap
+    /// still carries the expiring session's ID, because spans take the current session at start.
     static let deadlineTolerance: TimeInterval = 1.1
 
     /// The shortest time from one deadline call's run to the next call.
@@ -100,7 +102,7 @@ extension DefaultSession {
     /// The call is scheduled at the deadline, even one that has passed, but never sooner than
     /// ``minimumDeadlineCallInterval`` after the last deadline call ran. A last run later than now, after
     /// the device clock was set back, counts as now, so it cannot hold the call back. There is no
-    /// deadline before ``startRefreshing()``, after termination. Callers must hold the
+    /// deadline before ``startRefreshing()``, after termination or with no session. Callers must hold the
     /// access queue.
     func scheduleDeadlineLocked() {
         deadlineCall?.cancel()
@@ -110,7 +112,7 @@ extension DefaultSession {
             return
         }
 
-        let earliestCall = lastDeadlineCallRun.map { min($0, Date()).addingTimeInterval(Self.minimumDeadlineCallInterval) } ?? deadline
+        let earliestCall = lastDeadlineCallRun.map { min($0, clock()).addingTimeInterval(Self.minimumDeadlineCallInterval) } ?? deadline
 
         deadlineCall = scheduleDeadline(max(deadline, earliestCall)) { [weak self] in
             self?.deadlineDidPass()
@@ -121,6 +123,10 @@ extension DefaultSession {
     func nextDeadlineLocked() -> Date? {
         // No deadline call before refreshes start, or after termination
         if isTerminating || !isRefreshing || automaticRefreshStopped {
+            return nil
+        }
+
+        guard let currentSession else {
             return nil
         }
 
@@ -139,15 +145,15 @@ extension DefaultSession {
     /// Rescheduling also covers a call that ran before the deadline counted as passed. The run is
     /// recorded first, so the schedule made by a rotation here also waits for the next interval.
     func deadlineDidPass() {
-        let timestamp = Date()
+        let timestamp = clock()
 
-        accessQueue.sync {
+        synchronized {
             lastDeadlineCallRun = timestamp
         }
 
         refreshSession()
 
-        accessQueue.sync {
+        synchronized {
             scheduleDeadlineLocked()
         }
     }
@@ -165,18 +171,9 @@ extension DefaultSession {
     }
 
 
-    /// Cancels the pending call without changing the session.
-    func cancelDeadline() {
-        accessQueue.sync {
-            deadlineCall?.cancel()
-            deadlineCall = nil
-        }
-    }
-
-
     /// Stops automatic session refreshes for a retained test agent.
     func stopAutomaticRefresh() {
-        accessQueue.sync {
+        synchronized {
             automaticRefreshStopped = true
             scheduleDeadlineLocked()
         }
@@ -213,14 +210,9 @@ extension DefaultSession {
             return
         }
 
-        // Install releases the first did-reset before starting session refreshes.
-        guard accessQueue.sync(execute: { isRefreshing }) else {
-            return
-        }
-
         refreshSession()
 
-        accessQueue.sync {
+        synchronized {
             scheduleDeadlineLocked()
         }
     }

@@ -26,7 +26,13 @@ final class DefaultSessionSaveTests: XCTestCase {
     /// and an app observer that calls `sessionId(for:)` then must get an answer instead of a deadlock.
     func testRotationDoesNotDeadlockDefaultsObserverThatLooksUpSessionId() {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "rotationSaveObserverTest")
-        let session = DefaultSession(sessionsModel: SessionsModel(storage: storage))
+        let session = DefaultSession(
+            sessionsModel: SessionsModel(storage: storage),
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
+        )
+        session.activate()
+        let firstId = session.currentSessionId
 
         let observer = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -46,5 +52,7 @@ final class DefaultSessionSaveTests: XCTestCase {
             }
 
         wait(for: [rotationReturned], timeout: 5)
+        XCTAssertNotNil(firstId)
+        XCTAssertNotEqual(session.currentSessionId, firstId, "The session did not rotate.")
     }
 }

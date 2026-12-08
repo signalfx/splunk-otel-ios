@@ -27,7 +27,7 @@ import Testing
 struct OTLPAttributesSpanProcessorTests {
 
     @Test
-    func screenSpanDoesNotReceiveRuntimeScreenName() {
+    func screenSpanDoesNotReceiveRuntimeScreenName() throws {
         let exporter = MockSpanExporter()
         let activityTracker = MockActivityTracker()
         let runtimeAttributes = MockRuntimeAttributes(
@@ -49,15 +49,17 @@ struct OTLPAttributesSpanProcessorTests {
 
         let span = tracer.spanBuilder(spanName: "app.ui.navigation").startSpan()
         span.end()
+        tracerProvider.forceFlush()
 
         #expect(activityTracker.trackedDates.count == 1)
         #expect(exporter.exportedSpans.count == 1)
-        #expect(exporter.exportedSpans[0].attributes["screen.name"] == nil)
-        #expect(exporter.exportedSpans[0].attributes["custom.attribute"]?.description == "custom-value")
+        let exported = try #require(exporter.exportedSpans.first)
+        #expect(exported.attributes["screen.name"] == nil)
+        #expect(exported.attributes["custom.attribute"]?.description == "custom-value")
     }
 
     @Test
-    func nonScreenSpanReceivesRuntimeScreenName() {
+    func nonScreenSpanReceivesRuntimeScreenName() throws {
         let exporter = MockSpanExporter()
         let activityTracker = MockActivityTracker()
         let runtimeAttributes = MockRuntimeAttributes(
@@ -78,9 +80,11 @@ struct OTLPAttributesSpanProcessorTests {
 
         let span = tracer.spanBuilder(spanName: "background-task").startSpan()
         span.end()
+        tracerProvider.forceFlush()
 
         #expect(activityTracker.trackedDates.count == 1)
         #expect(exporter.exportedSpans.count == 1)
-        #expect(exporter.exportedSpans[0].attributes["screen.name"]?.description == "RuntimeScreen")
+        let exported = try #require(exporter.exportedSpans.first)
+        #expect(exported.attributes["screen.name"]?.description == "RuntimeScreen")
     }
 }
