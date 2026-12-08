@@ -40,6 +40,18 @@ To run the unit tests (example; your Simulator version may vary):
 xcodebuild test -scheme SplunkAgent -destination 'platform=iOS Simulator,name=iPhone 16'
 ```
 
+### AppStart classification tests
+
+Run the AppStart test target through the `SplunkAgent` scheme. The CI test plan already includes this target.
+
+```bash
+xcodebuild test -scheme SplunkAgent -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:SplunkAppStartTests
+```
+
+The classification and duration tests supply fixed timestamps to `AppStartReducer.reduce` or `AppStart.process(event:)`. For hybrid launches, the tests supply the snapshot's receipt time separately from its captured lifecycle timestamps. This lets the tests model hours in the background, late delivery, and missing events without waiting for the system clock.
+
+These sequences assume the native observer supplies the event and launch origin. `AppStartObservationTests.swift` covers notification wiring. DefaultSession lifecycle synchronization is tracked separately. [DEMRUM-6900](https://splunk.atlassian.net/browse/DEMRUM-6900)
+
 ### Linting
 
 This project uses SwiftLint to enforce code style. It is recommended to install it to ensure your contributions match the project's standards.
