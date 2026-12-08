@@ -21,10 +21,15 @@ import OpenTelemetrySdk
 
 /// A span processor that records each span when it ends.
 ///
-/// Spans end on the thread that calls `end()`, which is the test's thread in the tests that use it.
+/// Spans may end on a worker while the test reads the recorder.
 final class EndedSpanRecorder: SpanProcessor {
 
-    private(set) var spans: [SpanData] = []
+    private let lock = NSLock()
+    private var endedSpans: [SpanData] = []
+
+    var spans: [SpanData] {
+        lock.withLock { endedSpans }
+    }
 
     let isStartRequired = false
     let isEndRequired = true
@@ -32,7 +37,10 @@ final class EndedSpanRecorder: SpanProcessor {
     func onStart(parentContext _: SpanContext?, span _: ReadableSpan) {}
 
     func onEnd(span: ReadableSpan) {
-        spans.append(span.toSpanData())
+        let data = span.toSpanData()
+        lock.withLock {
+            endedSpans.append(data)
+        }
     }
 
     func shutdown(explicitTimeout _: TimeInterval?) {}
