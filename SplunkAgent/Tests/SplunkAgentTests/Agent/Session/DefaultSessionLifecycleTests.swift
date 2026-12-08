@@ -202,7 +202,7 @@ limitations under the License.
             )
             weak var releasedSession = session
 
-            #expect(center.addedObservers.count == 4)
+            #expect(center.addedObservers.count == 5)
             #expect(center.removedObservers.isEmpty)
 
             session = nil

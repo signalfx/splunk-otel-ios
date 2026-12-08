@@ -191,6 +191,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
             return true
         }
+        defaultSession.sessionLimitsDidChange()
         wait(for: [rotated], timeout: 5)
 
         let sent = expectSessionStart(from: eventManager)

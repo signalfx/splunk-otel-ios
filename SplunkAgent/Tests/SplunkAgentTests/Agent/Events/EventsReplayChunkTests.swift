@@ -351,7 +351,7 @@ final class EventsReplayChunkTests: XCTestCase {
 
         // `DefaultSession.session(for:)` accepts a session while start + length + refresh + tolerance > time
         let session = fixture.session
-        let slack = session.sessionRefreshInterval + DefaultSession.refreshTolerance
+        let slack = DefaultSession.deadlineTolerance
         session.testMaxSessionLength = Date(timeIntervalSince1970: windowEnd).timeIntervalSince(sessionStart) - slack
 
         return fixture

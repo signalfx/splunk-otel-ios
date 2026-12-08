@@ -379,7 +379,7 @@ extension DefaultSessionTests {
                 session.currentSessionId != previousId
             }
             session.testSessionTimeout = 0.5
-            session.enterBackground = Date().addingTimeInterval(-1)
+            session.applicationDidEnterBackground()
 
             wait(for: [rotated], timeout: 5)
             let newId = session.currentSessionId

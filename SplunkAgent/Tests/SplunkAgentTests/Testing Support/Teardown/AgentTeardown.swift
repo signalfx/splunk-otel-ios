@@ -68,7 +68,7 @@ enum AgentTeardown {
             configurationHandler.invalidateReloadSessionTimer()
         }
 
-        (agent.currentSession as? DefaultSession)?.refreshJob?.suspend()
+        (agent.currentSession as? DefaultSession)?.cancelDeadline()
 
         // Each agent adds a log processor to the shared log pool, and every processor prints every line
         _ = agent.logProcessor.verbosity(.silent)

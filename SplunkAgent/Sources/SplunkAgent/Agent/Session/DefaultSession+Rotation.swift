@@ -23,6 +23,10 @@ extension DefaultSession {
 
     func refreshSession() {
         let rotation = accessQueue.sync { () -> (closingSessionId: String, isBackgroundTimeout: Bool)? in
+            guard !isTerminating else {
+                return nil
+            }
+
             if isInBackgroundTooLong() {
                 return (currentSession.id, true)
             }
@@ -100,7 +104,7 @@ extension DefaultSession {
         resetNotifications.releaseHeld()
 
         let claimed = accessQueue.sync { () -> Bool in
-            guard currentSession.id == closingSessionId, willResetSessionId != closingSessionId else {
+            guard !isTerminating, currentSession.id == closingSessionId, willResetSessionId != closingSessionId else {
                 return false
             }
 
@@ -122,7 +126,7 @@ extension DefaultSession {
             willResetSessionId = nil
 
             // Only the claimant replaces the session, so this holds unless a later change breaks that rule
-            guard currentSession.id == closingSessionId else {
+            guard !isTerminating, currentSession.id == closingSessionId else {
                 return false
             }
 
@@ -133,6 +137,8 @@ extension DefaultSession {
             if enterBackground != nil {
                 enterBackground = isBackgroundTimeout ? nil : Date()
             }
+
+            scheduleDeadlineLocked()
 
             // The did-reset carries this rotation's new session and the held start's previous session
             resetNotifications.enqueue(.init(sessionId: newSession.id, previousSessionId: previousSessionId))

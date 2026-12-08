@@ -28,7 +28,12 @@ class DefaultSession: AgentSession {
     /// Serializes external access to stored data.
     let accessQueue: DispatchQueue
 
-    var refreshJob: RepeatingJob?
+    let scheduleDeadline: (Date, @escaping () -> Void) -> SessionDeadlineCall?
+
+    /// Deadline state, guarded by the session access queue.
+    var deadlineCall: SessionDeadlineCall?
+    var lastDeadlineCallRun: Date?
+    var isTerminating = false
 
     let sessionsModel: SessionsModel
     private(set) lazy var currentSession: SessionItem = startSession()
@@ -95,17 +100,6 @@ class DefaultSession: AgentSession {
 
     /// The agent instance to which the session belongs.
     unowned var owner: SplunkRum?
-
-    /// The tolerance of the refresh job's timer (defined in seconds).
-    ///
-    /// A constant, so a session lookup can allow for it before the refresh job exists.
-    static let refreshTolerance: TimeInterval = 0.1
-
-    /// Defines the minimum session refresh interval (defined in seconds).
-    ///
-    /// Default value is 1 second.
-    var sessionRefreshInterval: Double = 1
-
 
     // MARK: - Computed properties
 
@@ -206,16 +200,19 @@ class DefaultSession: AgentSession {
     ///     so that other tests cannot change or silence the pool it reads.
     ///   - notificationCenter: The center for lifecycle notifications and the session's reset notifications.
     ///   - applicationActivity: Reads the application state.
+    ///   - scheduleDeadline: Schedules the next session limit check.
     required init(
         sessionsModel: SessionsModel = SessionsModel(),
         logPoolName: String = PackageIdentifier.instance(),
         notificationCenter: NotificationCenter = .default,
-        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity
+        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity,
+        scheduleDeadline: @escaping (Date, @escaping () -> Void) -> SessionDeadlineCall? = DefaultSession.scheduleOnMainQueue
     ) {
         self.sessionsModel = sessionsModel
         logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
         self.notificationCenter = notificationCenter
         self.applicationActivity = applicationActivity
+        self.scheduleDeadline = scheduleDeadline
         resetNotifications = SessionResetNotifications(notificationCenter: notificationCenter)
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
@@ -226,11 +223,11 @@ class DefaultSession: AgentSession {
 
         // Starts observing for application lifecycle, so a background entry during installation is not missed
         hookToAppLifecycle()
+        observeSessionLimitChanges()
     }
 
     deinit {
-        refreshJob?.suspend()
-        refreshJob = nil
+        deadlineCall?.cancel()
 
         lifecycleObservers.forEach(notificationCenter.removeObserver)
     }
@@ -260,7 +257,7 @@ class DefaultSession: AgentSession {
         // Verify that the session falls within the limits
         // defined by the configurations
         if let session,
-            session.start + maxSessionLength + sessionRefreshInterval + Self.refreshTolerance > timestamp
+            session.start + maxSessionLength + Self.deadlineTolerance > timestamp
         {
             return session
         }
@@ -364,7 +361,11 @@ class DefaultSession: AgentSession {
     }
 
     func endSession() {
-        closeSession()
+        accessQueue.sync {
+            isTerminating = true
+            closeSession()
+            scheduleDeadlineLocked()
+        }
         // Nothing is posted at termination, so a held did-reset of the initial session is dropped
         resetNotifications.dropHeld()
 

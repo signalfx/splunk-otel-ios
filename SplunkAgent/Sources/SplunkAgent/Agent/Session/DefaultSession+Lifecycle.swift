@@ -26,7 +26,7 @@ extension DefaultSession {
 
     // MARK: - Session refreshes
 
-    /// Starts refreshing the session: the repeating refresh job and a first refresh.
+    /// Starts refreshing the session: the first check and the next deadline.
     ///
     /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared` and released the first
     /// session's did-reset notification. Until then nothing rotates the session, so the first did-reset is
@@ -40,6 +40,7 @@ extension DefaultSession {
             }
 
             isRefreshing = true
+            scheduleDeadlineLocked()
             defer { hasDeferredForegroundEntry = false }
 
             return (true, hasDeferredForegroundEntry)
@@ -48,18 +49,6 @@ extension DefaultSession {
         guard start.isFirst else {
             return
         }
-
-        // Start a perpetual check of the session state
-        refreshJob = RepeatingJob(
-            interval: sessionRefreshInterval,
-            tolerance: Self.refreshTolerance,
-            block: { [weak self] in
-                // We constantly check the situation.
-                // If the current state requires it, we create a new session.
-                self?.refreshSession()
-            }
-        )
-        .resume()
 
         // A foreground entry during installation is handled now: a session that stayed in the
         // background for too long is rotated
@@ -133,10 +122,15 @@ extension DefaultSession {
         let timestamp = Date()
 
         accessQueue.sync {
-            enterBackground = timestamp
-
-            // A foreground entry before this one is over; the app is in the background again
+            // A foreground entry before this one is over; the app is in the background again.
             hasDeferredForegroundEntry = false
+
+            guard enterBackground == nil else {
+                return
+            }
+
+            enterBackground = timestamp
+            scheduleDeadlineLocked()
         }
     }
 
@@ -191,6 +185,7 @@ extension DefaultSession {
 
         accessQueue.sync {
             enterBackground = nil
+            scheduleDeadlineLocked()
         }
     }
 
@@ -256,6 +251,7 @@ extension DefaultSession {
             }
 
             enterBackground = currentSession.start
+            scheduleDeadlineLocked()
         }
     }
 
