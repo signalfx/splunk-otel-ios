@@ -20,6 +20,12 @@ import OpenTelemetryApi
 import OpenTelemetrySdk
 @_spi(SplunkInternal) import SplunkCommon
 
+/// Records activity against the session a log publisher selected.
+package protocol PublishedLogActivityTracker: ActivityTracker {
+    func trackPublishedLogActivity(at date: Date, sessionId: String)
+}
+
+
 /// The class implements a generic span processor that adds runtime attributes to all spans.
 public class OTLPAttributesSpanProcessor: SpanProcessor {
 
@@ -68,15 +74,19 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
 
     public func onStart(parentContext _: OpenTelemetryApi.SpanContext?, span: any OpenTelemetrySdk.ReadableSpan) {
         let startedSpan = span.toSpanData()
-        activityTracker.trackActivity(at: startedSpan.startTime)
+        let sessionKey = SessionAttributeKeys.sessionId
+        let selectedSessionId = OTLPLogToSpanExporter.selectedSessionId.flatMap { id in
+            startedSpan.attributes[sessionKey] == .string(id) ? id : nil
+        }
+        if let selectedSessionId, !selectedSessionId.isEmpty, let tracker = activityTracker as? PublishedLogActivityTracker {
+            tracker.trackPublishedLogActivity(at: startedSpan.startTime, sessionId: selectedSessionId)
+        }
+        else if selectedSessionId?.isEmpty != true {
+            activityTracker.trackActivity(at: startedSpan.startTime)
+        }
 
         var attributes = runtimeAttributes.all
-        let sessionKey = SessionAttributeKeys.sessionId
-        let carriesLogSession =
-            OTLPLogToSpanExporter.selectedSessionId.map {
-                startedSpan.attributes[sessionKey] == .string($0)
-            } ?? false
-        if carriesLogSession {
+        if selectedSessionId != nil {
             attributes.removeValue(forKey: sessionKey)
         }
         inject(attributes: attributes, to: span)
@@ -86,7 +96,7 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
             // on the span builder, unless the runtime attributes carry the key. Only a key that the span
             // holds is removed, so the usual span start (no such value) writes nothing.
             for key in SessionAttributeKeys.agentOnly where attributes[key] == nil && startedSpan.attributes[key] != nil {
-                if key != sessionKey || !carriesLogSession {
+                if key != sessionKey || selectedSessionId == nil {
                     span.setAttribute(key: key, value: nil)
                 }
             }

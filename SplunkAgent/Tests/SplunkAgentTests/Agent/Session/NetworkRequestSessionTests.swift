@@ -23,7 +23,7 @@ import XCTest
 @testable import SplunkNetwork
 @testable import SplunkOpenTelemetry
 
-/// Checks which session a URLSession request uses when a rotation happens during span start.
+/// Checks which session a URLSession request is exported under when the first session starts while it is in flight.
 ///
 /// The requests go through the real network instrumentation and the agent's trace pipeline, including the
 /// session policy stage. Only the background exporter is replaced by a recorder.
@@ -51,19 +51,54 @@ final class NetworkRequestSessionTests: XCTestCase {
 
     // MARK: - Tests
 
-    func testRotationDuringSpanStartKeepsTheStartingSession() throws {
+    func testRequestWithoutSessionDroppedAfterStart() throws {
         let fixture = try makeFixture()
-        let firstId = fixture.session.currentSessionId
+        XCTAssertNil(fixture.session.currentSessionId)
 
-        let rotation = SpanStartActionProcessor {
-            fixture.session.rotateSession()
+        let sessionless = startHeldRequest(path: "/started-without-session", in: fixture)
+        bringToForeground(fixture)
+        let sessionId = try XCTUnwrap(fixture.session.currentSessionId)
+        let withSession = startHeldRequest(path: "/started-with-session", in: fixture)
+
+        // Both requests finish while the session exists.
+        guard finish([sessionless, withSession], in: fixture) else {
+            return
+        }
+
+        exportBufferedSpans(of: fixture)
+
+        // The span ended after the session started, but it keeps the missing ID it started with.
+        let sessionlessSpan = try XCTUnwrap(getCreationSpan(for: sessionless.task) as? ReadableSpan)
+        XCTAssertTrue(sessionlessSpan.hasEnded)
+        XCTAssertNil(sessionlessSpan.toSpanData().attributes[NetworkSpanAttributeKeys.sessionId])
+
+        XCTAssertTrue(exportedSpans(for: sessionless.url, in: fixture).isEmpty)
+
+        let exported = exportedSpans(for: withSession.url, in: fixture)
+        XCTAssertEqual(exported.count, 1)
+        XCTAssertEqual(exported.first?.attributes[NetworkSpanAttributeKeys.sessionId], .string(sessionId))
+    }
+
+    /// A session that starts while a request's span is being started does not reach the span.
+    ///
+    /// The agent's span processor found no session for the span, and the network module's own session
+    /// attribute must not be written after that decision.
+    func testSessionCreatedDuringSpanStartIsNotWritten() throws {
+        let fixture = try makeFixture()
+        XCTAssertNil(fixture.session.currentSessionId)
+
+        // Runs after the agent's processors: the session starts between their decision and the module's
+        // remaining attribute writes.
+        let activation = SpanStartActionProcessor {
+            fixture.activity.activity = .active
+            fixture.session.createSessionForActivationIfNeeded(requireActive: true)
         }
         let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
-        tracerProvider.addSpanProcessor(rotation)
+        tracerProvider.addSpanProcessor(activation)
 
-        let request = startHeldRequest(path: "/started-during-rotation", in: fixture)
-        XCTAssertTrue(rotation.didRun)
-        XCTAssertNotEqual(fixture.session.currentSessionId, firstId)
+        let request = startHeldRequest(path: "/started-during-activation", in: fixture)
+        let sessionId = try XCTUnwrap(fixture.session.currentSessionId)
+        XCTAssertTrue(activation.didRun)
 
         guard finish([request], in: fixture) else {
             return
@@ -71,9 +106,34 @@ final class NetworkRequestSessionTests: XCTestCase {
 
         exportBufferedSpans(of: fixture)
 
+        let span = try XCTUnwrap(getCreationSpan(for: request.task) as? ReadableSpan)
+        XCTAssertNotEqual(span.toSpanData().attributes[NetworkSpanAttributeKeys.sessionId], .string(sessionId))
+        XCTAssertNil(span.toSpanData().attributes[NetworkSpanAttributeKeys.sessionId])
+        XCTAssertTrue(exportedSpans(for: request.url, in: fixture).isEmpty)
+    }
+
+    func testRequestKeepsSessionThatRotatesDuringSpanStart() throws {
+        let fixture = try makeFixture()
+        bringToForeground(fixture)
+        let sessionId = try XCTUnwrap(fixture.session.currentSessionId)
+
+        let rotation = SpanStartActionProcessor {
+            fixture.session.rotateSession()
+        }
+        let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
+        tracerProvider.addSpanProcessor(rotation)
+
+        let request = startHeldRequest(path: "/rotated-during-span-start", in: fixture)
+        XCTAssertTrue(rotation.didRun)
+        XCTAssertNotEqual(fixture.session.currentSessionId, sessionId)
+        guard finish([request], in: fixture) else {
+            return
+        }
+
+        exportBufferedSpans(of: fixture)
         let exported = exportedSpans(for: request.url, in: fixture)
         XCTAssertEqual(exported.count, 1)
-        XCTAssertEqual(exported.first?.attributes[NetworkSpanAttributeKeys.sessionId], .string(firstId))
+        XCTAssertEqual(exported.first?.attributes[NetworkSpanAttributeKeys.sessionId], .string(sessionId))
     }
 
 
@@ -82,11 +142,14 @@ final class NetworkRequestSessionTests: XCTestCase {
     private func makeFixture() throws -> NetworkSessionFixture {
         let originalTracerProvider = OpenTelemetry.instance.tracerProvider
 
+        // The application was launched in the background, so activation creates no session.
+        let activity = ApplicationActivityStub(.background)
+        let notificationCenter = NotificationCenter()
         let session = DefaultSession(
             sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: "NetworkRequestSessionTests")),
-            notificationCenter: NotificationCenter(),
-            applicationActivity: { .active },
-            scheduleDeadline: { _, _ in nil }
+            allowBackgroundSessionCreation: false,
+            notificationCenter: notificationCenter,
+            applicationActivity: { activity.activity }
         )
         let agent = try AgentTestBuilder.build(
             with: ConfigurationTestBuilder.buildDefault(),
@@ -125,6 +188,8 @@ final class NetworkRequestSessionTests: XCTestCase {
         tracerProvider.addSpanProcessor(endedSpans)
 
         return NetworkSessionFixture(
+            activity: activity,
+            notificationCenter: notificationCenter,
             session: session,
             agent: agent,
             traceProcessor: traceProcessor,
@@ -133,6 +198,17 @@ final class NetworkRequestSessionTests: XCTestCase {
             networkModule: networkModule,
             urlSession: urlSession
         )
+    }
+
+
+    // MARK: - Lifecycle
+
+    /// Brings the application to the foreground the way UIKit reports it after a background launch.
+    private func bringToForeground(_ fixture: NetworkSessionFixture) {
+        // UIKit reports the background state until the application becomes active.
+        fixture.notificationCenter.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        fixture.activity.activity = .active
+        fixture.notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
 
@@ -222,6 +298,8 @@ final class NetworkRequestSessionTests: XCTestCase {
 // MARK: - Fixture types
 
 private struct NetworkSessionFixture {
+    let activity: ApplicationActivityStub
+    let notificationCenter: NotificationCenter
     let session: DefaultSession
     // Retained because the span processor and the network module reference the agent's state weakly or unowned.
     let agent: SplunkRum

@@ -25,7 +25,7 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
     func testFirstActualEntryReplacesProvisionalLaunchMark() throws {
         let center = NotificationCenter()
         let session = makeSession(center: center, activity: { .background })
-        session.startTimeoutIfInstalledInBackground()
+        session.activate(waitsForInstall: true)
         XCTAssertEqual(session.enterBackground, session.currentSessionStart)
 
         let beforeEntry = Date()
@@ -40,34 +40,46 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
 
     func testForegroundBeforeLaunchStateReadSettlesExpiredStay() {
         let center = NotificationCenter()
-        let session = makeSession(center: center, activity: { .active })
+        var stateRead: (() -> Void)?
+        let session = makeSession(
+            center: center,
+            activity: {
+                stateRead?()
+                return .active
+            }
+        )
         session.testSessionTimeout = -1
-        let first = session.currentSessionId
+        var first: String?
+        stateRead = { [weak session] in
+            first = session?.currentSessionId
+            center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        }
 
-        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-        session.startTimeoutIfInstalledInBackground()
+        session.activate(waitsForInstall: true)
         session.startRefreshing()
 
+        XCTAssertNotNil(first)
         XCTAssertNotEqual(session.currentSessionId, first)
     }
 
     func testDeferredExpiryPreservesLaterBackgroundEntry() throws {
         let center = NotificationCenter()
+        let clock = DefaultSessionTests.TestClock(now: Date())
         var deadline: Date?
         let session = makeSession(
             center: center,
+            clock: { clock.now },
             activity: { .active },
             schedule: { date, _ in
                 deadline = date
                 return nil
             }
         )
-        session.startTimeoutIfInstalledInBackground()
+        session.activate(waitsForInstall: true)
         session.testSessionTimeout = 900
         let first = session.currentSessionId
-        session.accessQueue.sync {
-            session.enterBackground = Date().addingTimeInterval(-1_000)
-        }
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        clock.advance(by: 1_000)
 
         center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -81,15 +93,14 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
 
     func testExpiryPreservesEntryDuringWillReset() throws {
         let center = NotificationCenter()
-        let session = makeSession(center: center, activity: { .active })
-        session.startTimeoutIfInstalledInBackground()
+        let clock = DefaultSessionTests.TestClock(now: Date())
+        let session = makeSession(center: center, clock: { clock.now }, activity: { .active })
+        session.activate(waitsForInstall: true)
         session.startRefreshing()
         session.testSessionTimeout = 900
         let first = session.currentSessionId
-        let expiredEntry = Date().addingTimeInterval(-1_000)
-        session.accessQueue.sync {
-            session.enterBackground = expiredEntry
-        }
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        clock.advance(by: 1_000)
 
         let observer = center.addObserver(
             forName: DefaultSession.sessionWillResetNotification,
@@ -100,7 +111,7 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
         }
         defer { center.removeObserver(observer) }
 
-        let beforeForeground = Date()
+        let beforeForeground = clock.now
         center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
 
         XCTAssertNotEqual(session.currentSessionId, first)
@@ -120,7 +131,7 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
                 return nil
             }
         )
-        session.startTimeoutIfInstalledInBackground()
+        session.activate(waitsForInstall: true)
         session.startRefreshing()
         let callback = try XCTUnwrap(scheduled)
         let first = session.currentSessionId
@@ -136,8 +147,40 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
         XCTAssertEqual(scheduleCount, initialCount)
     }
 
+    func testBackgroundTimeoutRotationUsesCommitTimeAndHasNoPreviousId() throws {
+        let fixture = try SessionLifecycleFixture(activity: .active, allowBackgroundSessionCreation: true)
+        let session = fixture.session
+        session.activate()
+        let recorder = SessionResetRecorder(notificationCenter: fixture.center)
+        let previousId = try XCTUnwrap(session.currentSessionId)
+        fixture.enterBackground()
+        fixture.clock.advance(by: 901)
+
+        let duringWillReset = fixture.clock.now + 0.25
+        let commit = duringWillReset + 0.25
+        let observer = fixture.center.addObserver(
+            forName: DefaultSession.sessionWillResetNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            fixture.clock.advance(by: 0.25)
+            XCTAssertEqual(session.currentSessionId, previousId)
+            fixture.clock.advance(by: 0.25)
+        }
+        defer { fixture.center.removeObserver(observer) }
+        session.refreshSession()
+
+        let newId = try XCTUnwrap(session.currentSessionId)
+        XCTAssertNotEqual(newId, previousId)
+        XCTAssertEqual(session.currentSessionStart, commit)
+        XCTAssertEqual(session.sessionId(for: duringWillReset), previousId)
+        XCTAssertEqual(recorder.posts(naming: [previousId, newId]), [.willReset(previousId), .didReset(newId)])
+    }
+
+
     private func makeSession(
         center: NotificationCenter,
+        clock: @escaping () -> Date = Date.init,
         activity: @escaping () -> ApplicationActivity,
         schedule: @escaping (Date, @escaping () -> Void) -> SessionDeadlineCall? = { _, _ in nil }
     ) -> DefaultSession {
@@ -145,6 +188,8 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
             sessionsModel: SessionsModel(
                 storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)
             ),
+            allowBackgroundSessionCreation: true,
+            clock: clock,
             notificationCenter: center,
             applicationActivity: activity,
             scheduleDeadline: schedule

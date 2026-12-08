@@ -31,7 +31,7 @@ final class DefaultSessionAttributionTests: XCTestCase {
     /// As in earlier versions, it covers timestamps up to its maximum length, so data of that run, such as
     /// a pending Session Replay chunk, keeps its session after an update.
     func testLegacyClosedRecordNoEndCoversMaximumLength() throws {
-        let base = Date().addingTimeInterval(-20_000)
+        let base = Date()
         let legacy = SessionItem(id: "legacy", start: base, closed: true, end: nil)
         let session = try makeLookupSession(storing: [legacy], named: #function)
 
@@ -67,7 +67,7 @@ final class DefaultSessionAttributionTests: XCTestCase {
     ///
     /// Sessions do not overlap, so a time after that next session ended is in a gap, not in the older session.
     func testRecordWithoutEndEndsWhereTheNextSessionStarts() throws {
-        let base = Date().addingTimeInterval(-20_000)
+        let base = Date()
         let legacy = SessionItem(id: "legacy", start: base, closed: true, end: nil)
         let newer = SessionItem(id: "newer", start: base + 600, closed: true, end: base + 900)
 
@@ -92,7 +92,13 @@ final class DefaultSessionAttributionTests: XCTestCase {
         model.prepareForSessionStartup(at: cutoff)
         model.sync()
 
-        let session = DefaultSession(sessionsModel: SessionsModel(storage: storage), scheduleDeadline: { _, _ in nil })
+        let session = DefaultSession(
+            sessionsModel: SessionsModel(storage: storage),
+            clock: { cutoff + 10 },
+            applicationActivity: { .inactive },
+            scheduleDeadline: { _, _ in nil }
+        )
+        XCTAssertNil(session.currentSessionId)
         XCTAssertEqual(session.sessionId(for: cutoff - 1), "open")
         XCTAssertEqual(session.sessionId(for: cutoff), "open")
         XCTAssertNil(session.sessionId(for: cutoff + 1))
@@ -103,7 +109,7 @@ final class DefaultSessionAttributionTests: XCTestCase {
     /// history happens to be ordered. `delete(exceedingOrder:)` and existing tests rely on the
     /// stored array staying in insertion order, so the lookup cannot reorder it.
     func testHistoricalLookupPicksNewestCovering() throws {
-        let base = Date().addingTimeInterval(-20_000)
+        let base = Date()
         let older = SessionItem(id: "older", start: base, closed: true, end: base + 300)
         let newer = SessionItem(id: "newer", start: base + 100, closed: true, end: base + 400)
         let timestamp = base + 200
@@ -117,7 +123,7 @@ final class DefaultSessionAttributionTests: XCTestCase {
     }
 
     func testHistoricalLookupNilWhenNoCoveringSession() throws {
-        let base = Date().addingTimeInterval(-20_000)
+        let base = Date()
         let closed = SessionItem(id: "closed", start: base, closed: true, end: base + 10)
         let session = try makeLookupSession(storing: [closed], named: #function)
 
@@ -127,7 +133,7 @@ final class DefaultSessionAttributionTests: XCTestCase {
     }
 
     func testHistoricalLookupStableAcrossShuffle() throws {
-        let base = Date().addingTimeInterval(-20_000)
+        let base = Date()
         let items = (0 ..< 40)
             .map { index in
                 SessionItem(
@@ -160,6 +166,7 @@ final class DefaultSessionAttributionTests: XCTestCase {
 
         return DefaultSession(
             sessionsModel: model,
+            clock: Date.init,
             applicationActivity: { .inactive },
             scheduleDeadline: { _, _ in nil }
         )
