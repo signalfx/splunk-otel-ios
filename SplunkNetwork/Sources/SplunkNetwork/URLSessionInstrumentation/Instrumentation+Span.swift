@@ -74,9 +74,16 @@ func startHttpSpan(request: URLRequest?) -> Span? {
             instrumentationVersion: manager.getModule()?.sharedState?.agentVersion
         )
 
-    let span = tracer.spanBuilder(spanName: NetworkInstrumentationConstants.httpSpanNamePrefix + method)
+    let spanBuilder = tracer.spanBuilder(spanName: NetworkInstrumentationConstants.httpSpanNamePrefix + method)
         .setStartTime(time: Date())
-        .startSpan()
+
+    // Set on the builder, so the agent's span processor, which runs when the span starts, has the final say.
+    // A session that starts after that must not reach a span that started without one.
+    if let sessionID = manager.getModule()?.sharedState?.currentSessionId {
+        spanBuilder.setAttribute(key: NetworkSpanAttributeKeys.sessionId, value: sessionID)
+    }
+
+    let span = spanBuilder.startSpan()
 
     addDataToSpan(url: url, method: method, length: length, span: span)
     addCapturedRequestHeaders(from: request, to: span)
@@ -211,11 +218,6 @@ func addDataToSpan(url: URL, method: String, length: Int, span: Span) {
     }
 
     span.clearAndSetAttribute(key: SemanticConventions.Url.full, value: url.absoluteString)
-
-    if let sharedState = NetworkInstrumentationManager.shared.getModule()?.sharedState {
-        let sessionID: String = sharedState.sessionId
-        span.clearAndSetAttribute(key: NetworkSpanAttributeKeys.sessionId, value: sessionID)
-    }
 }
 
 /// Adds configured request headers as span attributes.
