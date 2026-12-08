@@ -34,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Previously, a race could make the slow frame detector miss app lifecycle notifications and report stale frames as frozen renders after the app returned from the background. (#777)
 * A launch that cannot read the stored sessions, for example before the first unlock after a restart, no longer writes over them. #778
 * Session Replay data that starts in a new session's first millisecond is now sent under that session. Previously, it could go to the previous session or to none. #778
+* Session rotation at the maximum session length (4 hours by default) and expiry after the background timeout (15 minutes by default) now run when the agent is installed off the main thread, for example by React Native. #771
 
 ## [2.6.0] - 2026-11-19
 
