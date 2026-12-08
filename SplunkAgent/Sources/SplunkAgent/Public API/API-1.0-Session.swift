@@ -169,8 +169,9 @@ extension Session {
 
     /// The `userInfo` key under which ``sessionDidResetNotification`` carries the previous session ID.
     ///
-    /// The value is a `String`: the value that the new session's `session.start` event carries in
-    /// `session.previous_id` when it is sent. The key is `"previousSessionId"`.
+    /// The key is `"previousSessionId"` and its value is a `String`.
+    /// A linked rotation uses the value carried in the new `session.start` event's `session.previous_id`.
+    /// An expiry without a replacement uses the ended session's ID.
     public static let previousSessionIdUserInfoKey = DefaultSession.previousSessionIdUserInfoKey
 }
 
