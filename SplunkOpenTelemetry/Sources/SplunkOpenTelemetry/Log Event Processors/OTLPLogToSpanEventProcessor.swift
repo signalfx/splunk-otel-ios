@@ -198,6 +198,14 @@ public class OTLPLogToSpanEventProcessor: LogEventProcessor {
     }
 
 
+    #if DEBUG
+        /// Enqueues work ahead of log publications made after this call.
+        package func enqueueWorkForTesting(_ work: @escaping @Sendable () -> Void) {
+            backgroundQueue.async(execute: work)
+        }
+    #endif
+
+
     // MARK: - Private methods
 
     private func processEvent(event: any AgentEvent, completion: @escaping (Bool) -> Void) {
