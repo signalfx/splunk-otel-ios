@@ -46,11 +46,21 @@ final class SessionResetNotifications: @unchecked Sendable {
     /// The content of one did-reset notification.
     struct DidReset {
 
-        /// The ID of the new current session, posted as the notification's `object`.
-        let sessionId: String
+        /// The ID of the new current session, posted as the notification's `object`; `nil` after a session
+        /// ended without a replacement.
+        let sessionId: String?
 
-        /// The `session.previous_id` of the new session's `session.start` event, if it has one.
+        /// The `session.previous_id` of the new session's `session.start` event, or the ID of the session that
+        /// ended without a replacement; `nil` when there is none.
         let previousSessionId: String?
+
+        /// The internal transition notification that follows this did-reset notification, if any.
+        ///
+        /// Posting it from the same queue keeps the internal notifications in the order of the public ones.
+        var transition: SessionTransition?
+
+        /// Runs on the main thread after both notifications have reached their observers.
+        var afterDelivery: (() -> Void)?
 
         /// The notification's `userInfo`: the previous session ID, or `nil` when there is none.
         var userInfo: [String: String]? {
@@ -187,6 +197,12 @@ final class SessionResetNotifications: @unchecked Sendable {
                 object: didReset.sessionId,
                 userInfo: didReset.userInfo
             )
+
+            if let transition = didReset.transition {
+                notificationCenter.post(name: DefaultSession.sessionTransitionNotification, object: transition)
+            }
+
+            didReset.afterDelivery?()
         }
     }
 

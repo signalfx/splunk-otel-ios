@@ -29,6 +29,7 @@ extension NetworkRequestSessionTests {
 
     func testReentrantParentLookupKeepsStartingSession() throws {
         let fixture = try makeFixture()
+        bringToForeground(fixture)
         let firstId = try XCTUnwrap(fixture.session.currentSessionId)
         let method = "HEAD"
         let spanName = NetworkInstrumentationConstants.httpSpanNamePrefix + method

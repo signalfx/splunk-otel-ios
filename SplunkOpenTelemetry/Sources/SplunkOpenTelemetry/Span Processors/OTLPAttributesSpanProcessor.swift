@@ -76,17 +76,23 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
                 nil
             }
 
-        if networkSession == nil {
+        let selectedLogSessionId = OTLPLogToSpanExporter.selectedSessionId.flatMap { id in
+            startedSpan.attributes[sessionKey] == .string(id) ? id : nil
+        }
+        if let networkSession {
+            if let sessionId = networkSession.sessionId {
+                (activityTracker as? any SessionAttributedActivityTracker)?.trackActivity(at: startedSpan.startTime, sessionId: sessionId)
+            }
+        }
+        else if let selectedLogSessionId, !selectedLogSessionId.isEmpty,
+            let tracker = activityTracker as? any SessionAttributedActivityTracker
+        {
+            tracker.trackActivity(at: startedSpan.startTime, sessionId: selectedLogSessionId)
+        }
+        else if selectedLogSessionId?.isEmpty != true {
             activityTracker.trackActivity(at: startedSpan.startTime)
         }
-        else if let sessionId = networkSession?.sessionId {
-            (activityTracker as? any SessionAttributedActivityTracker)?.trackActivity(at: startedSpan.startTime, sessionId: sessionId)
-        }
 
-        let carriesLogSession =
-            OTLPLogToSpanExporter.selectedSessionId.map {
-                startedSpan.attributes[sessionKey] == .string($0)
-            } ?? false
         var attributes = runtimeAttributes.all
         if let networkSession {
             attributes.removeValue(forKey: sessionKey)
@@ -95,7 +101,7 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
                 span.setAttribute(key: sessionKey, value: capturedId)
             }
         }
-        else if carriesLogSession {
+        else if selectedLogSessionId != nil {
             attributes.removeValue(forKey: sessionKey)
         }
 
@@ -106,7 +112,7 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
             // on the span builder, unless the runtime attributes carry the key. Only a key that the span
             // holds is removed, so the usual span start (no such value) writes nothing.
             for key in SessionAttributeKeys.agentOnly where attributes[key] == nil && startedSpan.attributes[key] != nil {
-                if key != sessionKey || (networkSession == nil && !carriesLogSession) {
+                if key != sessionKey || (networkSession == nil && selectedLogSessionId == nil) {
                     span.setAttribute(key: key, value: nil)
                 }
             }

@@ -48,6 +48,67 @@ final class API10SessionTests: XCTestCase {
         XCTAssertNil(agent.session.sessionId(for: Date(timeIntervalSince1970: .nan)))
     }
 
+    func testNoSessionStatePreservesLegacyAPI() throws {
+        let sessionManager = DefaultSession(
+            notificationCenter: NotificationCenter(),
+            applicationActivity: { .inactive },
+            scheduleDeadline: { _, _ in nil }
+        )
+        let agent = try AgentTestBuilder.build(
+            with: ConfigurationTestBuilder.buildDefault(),
+            session: sessionManager
+        )
+
+        XCTAssertNil(agent.session.state.id)
+        XCTAssertNil(agent.session.state.start)
+        XCTAssertNil(agent.session.state.lastActivity)
+        XCTAssertNil(agent.session.metadata)
+        XCTAssertNil(sessionManager.currentSessionId)
+    }
+
+    func testStateIdIsPresentWhenSessionExists() throws {
+        let agent = try AgentTestBuilder.buildDefault()
+
+        XCTAssertFalse(try XCTUnwrap(agent.session.state.id).isEmpty)
+        XCTAssertNotNil(agent.session.state.start)
+        XCTAssertNotNil(agent.session.state.lastActivity)
+    }
+
+    func testStateIdUpdatesAfterRotation() throws {
+        let defaultSession = try DefaultSessionTestBuilder.build(named: "stateIdRotationTest")
+        let agent = try AgentTestBuilder.build(
+            with: ConfigurationTestBuilder.buildDefault(),
+            session: defaultSession
+        )
+        let originalId = try XCTUnwrap(agent.session.state.id)
+
+        defaultSession.rotateSession()
+
+        let rotatedId = try XCTUnwrap(agent.session.state.id)
+        XCTAssertNotEqual(rotatedId, originalId)
+    }
+
+    func testStateIdTracksSessionCreationAndEnd() throws {
+        let sessionManager = DefaultSession(
+            notificationCenter: NotificationCenter(),
+            applicationActivity: { .inactive },
+            scheduleDeadline: { _, _ in nil }
+        )
+        let agent = try AgentTestBuilder.build(
+            with: ConfigurationTestBuilder.buildDefault(),
+            session: sessionManager
+        )
+
+        XCTAssertNil(agent.session.state.id)
+
+        sessionManager.applicationDidBecomeActive()
+        let foregroundSessionId = try XCTUnwrap(agent.session.state.id)
+        XCTAssertFalse(foregroundSessionId.isEmpty)
+
+        sessionManager.endSession()
+        XCTAssertNil(agent.session.state.id)
+    }
+
     func testMetadataIsValidBase64JSON() throws {
         let agent = try AgentTestBuilder.buildDefault()
         let metadataString = try XCTUnwrap(agent.session.metadata)
@@ -104,4 +165,77 @@ final class API10SessionTests: XCTestCase {
 
         XCTAssertNotEqual(before.sessionId, after.sessionId)
     }
+
+    func testMetadataIsBuiltFromOneSnapshot() throws {
+        let snapshot = SessionSnapshot(
+            session: SessionItem(id: "snapshot-session", start: Date(timeIntervalSince1970: 1_000)),
+            lastActivity: Date(timeIntervalSince1970: 2_000)
+        )
+        let agent = try AgentTestBuilder.build(
+            with: ConfigurationTestBuilder.buildDefault(),
+            session: SnapshotOnlySession(snapshot: snapshot)
+        )
+
+        let metadataString = try XCTUnwrap(agent.session.metadata)
+        let jsonData = try XCTUnwrap(Data(base64Encoded: metadataString))
+        let metadata = try JSONDecoder().decode(SessionMetadata.self, from: jsonData)
+
+        XCTAssertEqual(metadata.sessionId, "snapshot-session")
+        XCTAssertEqual(metadata.sessionStart, 1_000_000)
+        XCTAssertEqual(metadata.sessionLastActivity, 2_000_000)
+    }
+
+
+    // MARK: - No-session public surface
+
+    func testNonOperationalSessionReportsNoSession() {
+        let session = NoOpSession()
+
+        XCTAssertNil(session.currentSessionId)
+        XCTAssertNil(session.currentSessionItem)
+        XCTAssertNil(session.currentSessionStart)
+        XCTAssertNil(session.currentSessionLastActivity)
+        XCTAssertNil(session.currentSessionSnapshot)
+        XCTAssertNil(session.sessionId(for: Date()))
+        XCTAssertNil(session.sessionId(for: Date().addingTimeInterval(-3_600)))
+    }
+
+    func testStateAccessorsReportNoSessionAsNil() throws {
+        let agent = try AgentTestBuilder.build(
+            with: ConfigurationTestBuilder.buildDefault(),
+            session: NoOpSession()
+        )
+
+        XCTAssertNil(agent.session.state.id)
+        XCTAssertNil(agent.session.state.start)
+        XCTAssertNil(agent.session.state.lastActivity)
+        XCTAssertNil(agent.session.metadata)
+    }
+}
+
+
+/// A session whose separate getters disagree with its snapshot, so a test can tell which one a
+/// reader used.
+private struct SnapshotOnlySession: AgentSession {
+    let snapshot: SessionSnapshot
+
+    let currentSessionId: String? = "separate-session"
+    let currentSessionStart: Date? = Date(timeIntervalSince1970: 3_000)
+    let currentSessionLastActivity: Date? = Date(timeIntervalSince1970: 4_000)
+
+    var currentSessionItem: SessionItem? {
+        SessionItem(id: "separate-session", start: Date(timeIntervalSince1970: 3_000))
+    }
+
+    var currentSessionSnapshot: SessionSnapshot? {
+        snapshot
+    }
+
+    func sessionId(for _: Date) -> String? {
+        nil
+    }
+
+    func trackActivity(at _: Date) {}
+
+    func trackAcceptedTelemetry(forSessionId _: String) {}
 }

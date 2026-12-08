@@ -27,7 +27,7 @@ final class TracerProviderTestBuilder {
         runtimeAttributes: RuntimeAttributes,
         activityTracker: ActivityTracker,
         exporter: SpanExporter
-    ) -> any TracerProvider {
+    ) -> TracerProviderSdk {
         TracerProviderBuilder()
             .add(
                 spanProcessor: OTLPAttributesSpanProcessor(

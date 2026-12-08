@@ -135,11 +135,11 @@ final class EventsTests: XCTestCase {
             agent.globalAttributes[string: key] = "1.0"
             defer { agent.globalAttributes[string: key] = nil }
 
-            let metadata = try publishReplayMetadata(through: eventManager, sessionStart: agent.currentSession.currentSessionStart)
+            let metadata = try publishReplayMetadata(through: eventManager, sessionStart: XCTUnwrap(agent.currentSession.currentSessionStart))
             XCTAssertEqual(metadata["displayWireframe"] as? Bool, false, key)
         }
 
-        let nativeMetadata = try publishReplayMetadata(through: eventManager, sessionStart: agent.currentSession.currentSessionStart)
+        let nativeMetadata = try publishReplayMetadata(through: eventManager, sessionStart: XCTUnwrap(agent.currentSession.currentSessionStart))
         XCTAssertNil(nativeMetadata["displayWireframe"])
     }
 

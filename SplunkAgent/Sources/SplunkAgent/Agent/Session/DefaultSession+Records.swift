@@ -19,16 +19,47 @@ import Foundation
 
 extension DefaultSession {
 
+    // MARK: - Session records
+
+    /// Writes the session list to storage.
+    ///
+    /// Call it outside the access queue: `UserDefaults` posts `didChangeNotification` on the writing thread
+    /// before the write returns, and an observer of it can look up a session, which takes the access queue.
+    func saveSessions() {
+        sessionsModel.sync()
+    }
+
+    /// Stores the current session's end in the session list.
+    ///
+    /// The list is not written here: callers call ``saveSessions()`` after they leave the access queue.
+    func storeEndOfCurrentSessionLocked(at timestamp: Date) -> SessionItem? {
+        guard var session = currentSession else {
+            return nil
+        }
+
+        session.close(at: timestamp)
+        sessionsModel.update(session)
+
+        return session
+    }
+
+    func closePersistedSession(at timestamp: Date) {
+        if sessionsModel.prepareForSessionStartup(at: timestamp) != nil {
+            saveSessions()
+        }
+    }
+
+
     // MARK: - Stored sessions read failure
 
     /// Logs the error that made reading the stored sessions fail, once.
     ///
-    /// The agent calls this after installing its event manager.
+    /// The agent calls this right after activation, when its log processor exists.
     ///
     /// - Returns: The logged message, or `nil` when there is no error or it was logged already.
     @discardableResult
     func logStoredSessionsReadFailure() -> String? {
-        guard let error = accessQueue.sync(execute: { sessionsModel.takeReadFailure() }) else {
+        guard let error = synchronized({ sessionsModel.takeReadFailure() }) else {
             return nil
         }
 
