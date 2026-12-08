@@ -120,7 +120,7 @@ extension DefaultSession {
     /// Callers must hold the access queue.
     func nextDeadlineLocked() -> Date? {
         // No deadline call before refreshes start, or after termination
-        if isTerminating || !isRefreshing {
+        if isTerminating || !isRefreshing || automaticRefreshStopped {
             return nil
         }
 
@@ -169,6 +169,15 @@ extension DefaultSession {
         accessQueue.sync {
             deadlineCall?.cancel()
             deadlineCall = nil
+        }
+    }
+
+
+    /// Stops automatic session refreshes for a retained test agent.
+    func stopAutomaticRefresh() {
+        accessQueue.sync {
+            automaticRefreshStopped = true
+            scheduleDeadlineLocked()
         }
     }
 

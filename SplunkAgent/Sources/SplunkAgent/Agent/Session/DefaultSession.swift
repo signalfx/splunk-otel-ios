@@ -43,7 +43,16 @@ class DefaultSession: AgentSession {
     /// When the application last entered the background, until the foreground entry that follows.
     ///
     /// Guarded by the access queue.
-    var enterBackground: Date?
+    var enterBackground: Date? {
+        didSet {
+            backgroundEntryRevision &+= 1
+            hasProvisionalBackgroundEntry = false
+        }
+    }
+
+    /// A rotation can release the access queue while lifecycle callbacks record a newer interval.
+    private(set) var backgroundEntryRevision: UInt = 0
+    var hasProvisionalBackgroundEntry = false
 
     /// The session whose rotation has claimed the will-reset notification and not yet finished.
     ///
@@ -56,10 +65,13 @@ class DefaultSession: AgentSession {
     /// Guarded by the access queue.
     var isRefreshing = false
 
-    /// Whether a foreground entry came before ``startRefreshing()``, which then handles it.
+    /// Whether a completed background interval expired the current session.
     ///
-    /// Guarded by the access queue.
-    var hasDeferredForegroundEntry = false
+    /// A later entry can start its own interval before this expiry is processed.
+    var hasPendingBackgroundTimeout = false
+
+    /// Prevents automatic refreshes on a retained agent after test teardown.
+    var automaticRefreshStopped = false
 
     /// Reads the application state again on the main thread if it was unknown at installation.
     ///
@@ -67,7 +79,7 @@ class DefaultSession: AgentSession {
     var launchObservation: AnyCancellable?
 
     /// Whether the installation's state check still waits for a known state, accessed only on `accessQueue`.
-    private var isLaunchCheckPending = false
+    var isLaunchCheckPending = true
 
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
@@ -169,20 +181,6 @@ class DefaultSession: AgentSession {
         accessQueue.sync {
             holdSessionStart(PendingSessionStart(session: currentSession, previousSessionId: nil, screenName: screenName))
             resetNotifications.hold(.init(sessionId: currentSession.id, previousSessionId: nil))
-        }
-    }
-
-
-    // MARK: - Installation state check
-
-    /// Sets whether the installation's state check waits for a known state, and returns the previous value.
-    @discardableResult
-    func setLaunchCheckPending(_ isPending: Bool) -> Bool {
-        accessQueue.sync {
-            let wasPending = isLaunchCheckPending
-            isLaunchCheckPending = isPending
-
-            return wasPending
         }
     }
 

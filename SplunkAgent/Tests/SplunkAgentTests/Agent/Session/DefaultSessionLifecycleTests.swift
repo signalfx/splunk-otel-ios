@@ -34,13 +34,13 @@ limitations under the License.
 
         // MARK: - Before the state check starts
 
-        /// Lifecycle notifications before the state check starts neither read the state nor mark the session.
+        /// An early foreground notification settles the launch check without reading UIKit.
         ///
         /// While an installation off the main thread still runs, the session exists but is not yet linked
         /// to the agent, and its state check has not started.
         @Test
         @MainActor
-        func lifecycleBeforeStartChangesNothing() async {
+        func foregroundBeforeStartSettlesLaunchCheck() async {
             let center = NotificationCenter()
             let state = ApplicationActivityStub(.background, unknownOffMainThread: true)
             let session = await QueueTurns.onOwnQueue {
@@ -59,14 +59,14 @@ limitations under the License.
             #expect(session.currentSessionId == sessionId)
             #expect(resets.postCount == 0)
 
-            // The installation starts the check once it has set up the agent
+            // The earlier notification already settled the check. Ignore the stale state snapshot.
             await QueueTurns.onOwnQueue {
                 session.startTimeoutIfInstalledInBackground()
             }
             await QueueTurns.mainQueueTurn()
 
-            #expect(session.enterBackground != nil)
-            #expect(state.readCount == 2)
+            #expect(session.enterBackground == nil)
+            #expect(state.readCount == 0)
         }
 
 

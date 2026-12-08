@@ -34,28 +34,17 @@ extension DefaultSession {
     /// observers exist from `init`; before this call they only record a background entry and a
     /// foreground entry, and this method handles a recorded foreground entry. Later calls do nothing.
     func startRefreshing() {
-        let start = accessQueue.sync { () -> (isFirst: Bool, hadForegroundEntry: Bool) in
-            guard !isRefreshing else {
-                return (false, false)
+        let started = accessQueue.sync {
+            guard !isRefreshing, !automaticRefreshStopped else {
+                return false
             }
 
             isRefreshing = true
             scheduleDeadlineLocked()
-            defer { hasDeferredForegroundEntry = false }
-
-            return (true, hasDeferredForegroundEntry)
+            return true
         }
 
-        guard start.isFirst else {
-            return
-        }
-
-        // A foreground entry during installation is handled now: a session that stayed in the
-        // background for too long is rotated
-        if start.hadForegroundEntry {
-            handleForegroundEntry()
-        }
-        else {
+        if started {
             refreshSession()
         }
     }
@@ -122,10 +111,7 @@ extension DefaultSession {
         let timestamp = Date()
 
         accessQueue.sync {
-            // A foreground entry before this one is over; the app is in the background again.
-            hasDeferredForegroundEntry = false
-
-            guard enterBackground == nil else {
+            guard enterBackground == nil || hasProvisionalBackgroundEntry else {
                 return
             }
 
@@ -142,50 +128,18 @@ extension DefaultSession {
     private func returnFromBackground() {
         settleLaunchCheck(inBackground: true)
 
-        guard !deferForegroundEntry() else {
-            return
-        }
-
-        handleForegroundEntry()
-    }
-
-    /// Records a foreground entry or an activation that comes before ``startRefreshing()``.
-    ///
-    /// A background stay within the timeout ends here, so the time until ``startRefreshing()`` does not
-    /// count toward the timeout. A stay past the timeout stays marked for ``startRefreshing()``.
-    ///
-    /// - Returns: `true` if the entry is deferred to ``startRefreshing()``.
-    private func deferForegroundEntry() -> Bool {
-        accessQueue.sync {
-            guard !isRefreshing else {
-                return false
-            }
-
-            hasDeferredForegroundEntry = true
-
-            if !isInBackgroundTooLong() {
+        let shouldRefresh = accessQueue.sync {
+            let hadBackgroundEntry = enterBackground != nil
+            if hadBackgroundEntry {
+                hasPendingBackgroundTimeout = hasPendingBackgroundTimeout || isInBackgroundTooLong()
                 enterBackground = nil
+                scheduleDeadlineLocked()
             }
-
-            return true
-        }
-    }
-
-    /// Refreshes the session after a background stay, then clears the background mark.
-    private func handleForegroundEntry() {
-        let wasInBackground = accessQueue.sync {
-            enterBackground != nil
+            return isRefreshing && hadBackgroundEntry
         }
 
-        guard wasInBackground else {
-            return
-        }
-
-        refreshSession()
-
-        accessQueue.sync {
-            enterBackground = nil
-            scheduleDeadlineLocked()
+        if shouldRefresh {
+            refreshSession()
         }
     }
 
@@ -211,12 +165,15 @@ extension DefaultSession {
     /// entry or the activation that follows clears the mark.
     func startTimeoutIfInstalledInBackground() {
         #if os(iOS) || os(tvOS) || os(visionOS)
+            guard accessQueue.sync(execute: { isLaunchCheckPending }) else {
+                return
+            }
+
             switch applicationActivity() {
             case .background:
-                markInBackground()
+                settleLaunchCheck(inBackground: true)
 
             case .unknown:
-                setLaunchCheckPending(true)
 
                 // After an installation in `App.init`, UIKit posts the notification; after an installation
                 // off the main thread once the launch has ended, only the main queue runs. A read on the
@@ -234,39 +191,30 @@ extension DefaultSession {
 
             case .active,
                 .inactive:
-                break
+                settleLaunchCheck(inBackground: false)
             }
         #endif
     }
 
-    /// Marks the session as being in the background since it started, unless a background entry has marked it.
+    /// Settles the initial launch check once.
     ///
-    /// A read that confirms a background launch can run long after the launch, so the mark is the start of
-    /// the session, not the time of the read. Runs on the main thread: the state reads `.background` only
-    /// there, and the second read and the lifecycle notifications are delivered there.
-    private func markInBackground() {
+    /// Foreground notifications can arrive before the installer reads UIKit. A real background
+    /// entry takes precedence over the session start.
+    private func settleLaunchCheck(inBackground: Bool) {
         accessQueue.sync {
-            guard enterBackground == nil else {
+            guard isLaunchCheckPending else {
+                return
+            }
+
+            isLaunchCheckPending = false
+            guard inBackground, enterBackground == nil else {
                 return
             }
 
             enterBackground = currentSession.start
+            hasProvisionalBackgroundEntry = true
             scheduleDeadlineLocked()
         }
-    }
-
-    /// Ends a pending state check of the installation, and marks the session if the app is in the background.
-    ///
-    /// The read on the main thread and a foreground entry or an activation can all call it; only the first
-    /// call after the check started has an effect.
-    private func settleLaunchCheck(inBackground: Bool) {
-        let wasPending = setLaunchCheckPending(false)
-
-        guard wasPending, inBackground else {
-            return
-        }
-
-        markInBackground()
     }
 
 
