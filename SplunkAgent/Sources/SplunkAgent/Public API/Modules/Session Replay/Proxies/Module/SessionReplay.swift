@@ -46,15 +46,25 @@ final class SessionReplay: SessionReplayModule {
 
     // MARK: - Recording state
 
-    /// Guards the recording state and the test counters, and is held for each module call the
-    /// proxy makes to start, stop or cut a recording.
+    /// Guards the recording state, the queued module calls and the test counters.
     ///
-    /// The module has no lock of its own for these calls, and the proxy makes them on the caller's
-    /// thread and on the main thread. Holding the lock makes a session check and the module call
-    /// that depends on it one step. Lock order: this lock, then the session (through
-    /// `hasCurrentSession`) or the module. Neither calls back into the proxy, and the session posts
-    /// its notifications outside its own queue.
-    let recordingLock = NSLock()
+    /// The proxy decides its module calls under this lock and makes them outside it, one caller at a
+    /// time (see `changeRecording(waitsForOtherThread:_:)`). The module posts its status changes
+    /// synchronously inside `start()` and `stop()`, and an observer can call the proxy from there, so
+    /// the proxy never holds this lock across a module call. Lock order: this lock, then the session (through
+    /// `hasCurrentSession`). The session does not call back into the proxy, and posts its
+    /// notifications outside its own queue.
+    let recordingLock = NSCondition()
+
+    /// Module calls decided and not made yet, in order.
+    ///
+    /// Guarded by `recordingLock`.
+    var pendingModuleCalls: [ModuleCall] = []
+
+    /// The thread that makes the queued module calls now, if any.
+    ///
+    /// Guarded by `recordingLock`.
+    var moduleCallThread: pthread_t?
 
     /// Whether the app asked to record.
     ///
@@ -233,9 +243,13 @@ extension SessionReplay {
     }
 
     /// Stops the module at a session end, and holds a requested recording for the next session.
+    ///
+    /// The session posts its transitions on the main thread. A module call in progress on another
+    /// thread can wait for the main thread, so the handlers of the transitions queue their calls
+    /// behind it instead of waiting (see `changeRecording(waitsForOtherThread:_:)`).
     func stopRecordingAtSessionEnd() {
-        recordingLock.withLock {
-            stopModuleLocked()
+        changeRecording(waitsForOtherThread: false) {
+            pendingModuleCalls.append(.stop)
             stoppedForSessionEnd = true
             isStartHeld = recordingRequested
         }
@@ -243,8 +257,8 @@ extension SessionReplay {
 
     /// Ends the current data chunk at a session rotation.
     func cutRecordingAtSessionRotation() {
-        recordingLock.withLock {
-            cutRecordingAtSessionBoundaryLocked()
+        changeRecording(waitsForOtherThread: false) {
+            pendingModuleCalls.append(.cut)
         }
     }
 
@@ -261,7 +275,7 @@ extension SessionReplay {
     /// that is not held needs no call: the app did not ask to record, or a `start()` call that
     /// found this session has already started the module.
     func recordNewSession() {
-        recordingLock.withLock {
+        changeRecording(waitsForOtherThread: false) {
             guard isStartHeld else {
                 stoppedForSessionEnd = false
 
@@ -277,48 +291,25 @@ extension SessionReplay {
         }
     }
 
-    /// Starts the module for the current session and ends a held start.
+    /// Queues the module start for the current session and ends a held start.
     ///
     /// The recording module pauses itself when the app enters the background and resumes when the
     /// app returns to the foreground, and the stop at a session end does not cancel that. After a
     /// session ends in the background, the module can therefore record before the next session
     /// exists. No session covers the start of that data chunk, so the agent does not send it, and the
     /// module keeps it and offers it again at the next launch (see `DefaultEventManager`). Cutting it
-    /// here starts the next chunk in the new session.
-    /// `startNewDataChunk()` does nothing when the module is not recording.
+    /// here starts the next chunk in the new session. `startNewDataChunk()` does nothing when the
+    /// module is not recording.
     ///
-    /// Callers hold `recordingLock`.
+    /// Callers hold `recordingLock`, inside `changeRecording(waitsForOtherThread:_:)`.
     func startModuleForCurrentSessionLocked() {
         isStartHeld = false
 
         if stoppedForSessionEnd {
             stoppedForSessionEnd = false
-            cutRecordingAtSessionBoundaryLocked()
+            pendingModuleCalls.append(.cut)
         }
 
-        startModuleLocked()
-    }
-
-    /// Callers hold `recordingLock`.
-    func startModuleLocked() {
-        startOperationsCount += 1
-        recordingControl.startRecording()
-    }
-
-    /// Callers hold `recordingLock`.
-    func stopModuleLocked() {
-        stopOperationsCount += 1
-        recordingControl.stopRecording()
-    }
-
-    /// Ends the current data chunk and begins a new one, so a chunk belongs to exactly one session.
-    ///
-    /// `startNewDataChunk()` is the only cut point the recording module exposes. The recording
-    /// module has no API to split a finished chunk.
-    ///
-    /// Callers hold `recordingLock`.
-    func cutRecordingAtSessionBoundaryLocked() {
-        cutOperationsCount += 1
-        recordingControl.startNextDataChunk()
+        pendingModuleCalls.append(.start)
     }
 }

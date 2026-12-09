@@ -23,14 +23,18 @@ extension SessionReplay {
     // MARK: - Recording management
 
     // `start()` and `stop()` call the module on the caller's thread. Session transitions call it
-    // on the main thread. Each side holds `recordingLock` for its session check and the module
-    // call, so a call from another thread cannot interleave with a session change: a `start()`
-    // that finds a session starts the module before the session end stops it, and a `start()`
-    // that finds none is held until the next session creation.
+    // on the main thread, or leave their calls to a `start()` or `stop()` call that is calling the
+    // module on another thread. Each side decides under `recordingLock` and then calls the module
+    // outside it, one caller at a time (see `changeRecording(waitsForOtherThread:_:)`), so a call
+    // from another thread cannot interleave with a session change: a `start()` that finds a session
+    // starts the module before the session end stops it, and a `start()` that finds none is held
+    // until the next session creation. A call made from inside a module call, by an observer of the
+    // module's status, queues its calls: they run after that module call returns, in first in, first
+    // out order, so calls queued earlier run first.
 
     @discardableResult
     func start() -> any SessionReplayModule {
-        recordingLock.withLock {
+        changeRecording {
             recordingRequested = true
 
             guard hasCurrentSession() else {
@@ -48,10 +52,10 @@ extension SessionReplay {
 
     @discardableResult
     func stop() -> any SessionReplayModule {
-        recordingLock.withLock {
+        changeRecording {
             recordingRequested = false
             isStartHeld = false
-            stopModuleLocked()
+            pendingModuleCalls.append(.stop)
         }
 
         return self
