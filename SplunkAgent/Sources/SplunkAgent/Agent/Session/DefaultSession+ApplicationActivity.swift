@@ -29,10 +29,16 @@ extension DefaultSession {
     /// exists, as in a SwiftUI `App.init`.
     static func currentApplicationActivity() -> ApplicationActivity {
         #if os(iOS) || os(tvOS) || os(visionOS)
-            applicationActivity(
-                onMainThread: Thread.isMainThread,
-                sharedApplicationState: createdSharedApplicationState
-            )
+            applicationActivity(onMainThread: Thread.isMainThread) {
+                #if compiler(>=6.0)
+                    MainActor.assumeIsolated {
+                        createdSharedApplicationState()
+                    }
+                #else
+                    // The Swift 5.9 entry point requires iOS 17. The caller checks the main thread.
+                    createdSharedApplicationState()
+                #endif
+            }
         #else
             .active
         #endif
@@ -73,7 +79,9 @@ extension DefaultSession {
 
         /// The state of the shared application, or `nil` before `UIApplicationMain` creates it.
         ///
-        /// Call it on the main thread.
+        #if compiler(>=6.0)
+            @MainActor
+        #endif
         private static func createdSharedApplicationState() -> UIApplication.State? {
             createdSharedApplication(of: UIApplication.self)?.applicationState
         }
@@ -84,6 +92,9 @@ extension DefaultSession {
         /// and its state read through `nil` is `0`, which is `.active`. Sending the selector through
         /// the Objective-C runtime keeps `nil` as `nil`. A test gives a class that has no such
         /// selector.
+        #if compiler(>=6.0)
+            @MainActor
+        #endif
         static func createdSharedApplication(of applicationClass: AnyObject) -> UIApplication? {
             let selector = #selector(getter: UIApplication.shared)
 
