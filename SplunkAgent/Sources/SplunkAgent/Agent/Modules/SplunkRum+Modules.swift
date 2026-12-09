@@ -129,7 +129,13 @@ extension SplunkRum {
             sessionReplayModule.sensitivity.set(WKWebView.self, nil)
         #endif
 
-        sessionReplayProxy = SessionReplay(for: sessionReplayModule, samplingRate: effectiveSamplingRate)
+        sessionReplayProxy = SessionReplay(
+            for: sessionReplayModule,
+            samplingRate: effectiveSamplingRate,
+            hasCurrentSession: { [weak self] in
+                self?.currentSession.currentSessionId != nil
+            }
+        )
     }
 
     private func resolvedSamplingRate(from config: SessionReplayConfiguration) -> Double {
