@@ -43,7 +43,10 @@ public class CrashReports {
     /// A reference to the Module's data publishing callback.
     var crashReportDataConsumer: ((CrashReportsMetadata, String) -> Void)?
 
-    /// Requests confirmation that the emitted crash span has reached durable storage.
+    /// Emits the crash span and reports whether the pending report can be deleted.
+    ///
+    /// It reports success once the span is stored, and also when the session policy drops the span,
+    /// as it does for a report with no session ID. Either way the pending report is then deleted.
     package var crashReportPersistenceHandler: CrashReportPersistenceHandler?
 
 
@@ -342,6 +345,15 @@ public class CrashReports {
 
         for (key, value) in crashReport {
             crashSpan.clearAndSetAttribute(key: key.rawValue, value: toAttributeValue(value))
+        }
+
+        // The session ID stamped at span start belongs to the reporting launch, not the crash.
+        if crashReport[.sessionId] == nil {
+            crashSpan.setAttribute(key: CrashReportKeys.sessionId.rawValue, value: nil)
+
+            logger.log(level: .debug) {
+                "The pending crash report has no session ID, so it is dropped."
+            }
         }
 
         crashSpan.end(time: timestamp)
