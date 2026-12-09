@@ -59,6 +59,19 @@ public final class SessionReplayModuleObjC: NSObject {
     /// Starts recording.
     ///
     /// If the recording is already running, then it does nothing.
+    ///
+    /// The agent sends recording data only for times when it has a session. Called while there is no
+    /// session, this method holds the request, and recording starts when the next session starts; until then
+    /// `state.isRecording` is `NO`.
+    ///
+    /// This method runs on the calling thread. With a session, it asks the module to start
+    /// recording before it returns. A request held while there is no session starts recording on the
+    /// main thread, or, if a `start` or `stop` call on another thread is calling the module at
+    /// that moment, on that thread before the call returns.
+    ///
+    /// Called from a Session Replay status observer while the module is still starting or stopping,
+    /// this method returns first, and its request reaches the module after the module's current call
+    /// and any calls already queued before it.
     @objc
     public func start() {
         owner.agent.sessionReplay.start()
@@ -71,6 +84,13 @@ public final class SessionReplayModuleObjC: NSObject {
     /// This method is primarily used to pause the recording and does not need to call
     /// when the application exits. If the application is closed by the user,
     /// the module itself will call it.
+    ///
+    /// This method runs on the calling thread and asks the module to stop recording before it
+    /// returns. It also cancels a request that `start()` held while there was no session.
+    ///
+    /// Called from a Session Replay status observer while the module is still starting or stopping,
+    /// this method returns first, and its request reaches the module after the module's current call
+    /// and any calls already queued before it.
     @objc
     public func stop() {
         owner.agent.sessionReplay.stop()
