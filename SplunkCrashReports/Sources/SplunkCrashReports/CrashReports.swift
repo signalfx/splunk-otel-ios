@@ -51,6 +51,16 @@ public class CrashReports {
 
     var crashReporter: SPLKPLCrashReporter?
 
+    /// Whether ``initializeCrashReporter()`` enabled PLCrashReporter.
+    ///
+    /// Set once during installation.
+    var isCrashReportingEnabled = false
+
+    /// Test seams for ``initializeCrashReporter()``: a debugger can be attached to a test run, and only one
+    /// PLCrashReporter can be enabled in a process. `nil` uses the real check and the real enabling.
+    var debuggerCheck: (() -> Bool)?
+    var enableCrashHandler: (() throws -> Void)?
+
     let persistenceLock = NSLock()
     var isAwaitingPersistence = false
 
@@ -186,7 +196,15 @@ public class CrashReports {
             return false
         }
 
-        guard !isDebuggerAttached() else {
+        let debuggerAttached: Bool
+        if let debuggerCheck {
+            debuggerAttached = debuggerCheck()
+        }
+        else {
+            debuggerAttached = isDebuggerAttached()
+        }
+
+        guard !debuggerAttached else {
             logger.log(level: .warn) {
                 "Could not enable crash reporter: Debugger Attached."
             }
@@ -194,7 +212,12 @@ public class CrashReports {
         }
 
         do {
-            try crashReporter?.enableAndReturnError()
+            if let enableCrashHandler {
+                try enableCrashHandler()
+            }
+            else {
+                try crashReporter?.enableAndReturnError()
+            }
         }
         catch {
             logger.log(level: .error) {
@@ -207,6 +230,8 @@ public class CrashReports {
         // as it cannot change without reloading the app
         deviceDataDictionary[CrashReportCustomDataKeys.buildId.rawValue] =
             Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+
+        isCrashReportingEnabled = true
 
         // async in order to load session.id
         DispatchQueue.main.async { [weak self] in
