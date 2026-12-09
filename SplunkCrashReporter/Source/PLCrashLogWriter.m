@@ -257,12 +257,6 @@ enum {
     PLCRASH_PROTO_CUSTOM_DATA_ID = 10,
 };
 
-static void plprotobuf_cbinary_data_init (PLProtobufCBinaryData *data, const void *pointer, size_t len) {
-    data->data = malloc(len);
-    memcpy(data->data , pointer, len);
-    data->len = len;
-}
-
 static void plprotobuf_cbinary_data_string_init (PLProtobufCBinaryData *data, const char *value) {
     data->data = (void *)value;
     data->len = value ? strlen(value) : 0;
@@ -514,18 +508,40 @@ void plcrash_log_writer_set_exception (plcrash_log_writer_t *writer, NSException
  * Set the custom data for this writer. Once set, this information will be used to
  * provide custom data for the crash log output.
  *
- * @warning This function is not async safe, and must be called outside of a signal handler.
+ * The data is copied into a new snapshot, which is complete before one atomic exchange publishes it. A crash
+ * writer on another thread therefore reads either the previous snapshot or the new one, never a partial one
+ * and never none while the data is replaced.
+ *
+ * The crash writer suspends every other thread before it loads the snapshot, so a setter cannot run, and cannot
+ * free that snapshot, while the crash writer reads it. Only if the crash writer cannot list the threads does a
+ * setter keep running. For that case the replaced snapshot is not freed here: it is kept as the retired
+ * snapshot, and the snapshot retired by the previous call is freed instead, so a crash writer that loaded the
+ * snapshot just before one replacement still reads valid memory.
+ *
+ * @warning This function is not async safe, and must be called outside of a signal handler. Calls must not run
+ * concurrently with each other or with plcrash_log_writer_free().
  */
 void plcrash_log_writer_set_custom_data (plcrash_log_writer_t *writer, NSData *custom_data) {
-    /* If there is already user data, delete it */
-    if (writer->custom_data.data) {
-        plprotobuf_cbinary_data_free(&writer->custom_data);
+    /* Build the new snapshot in full before it is published */
+    plcrash_log_writer_custom_data_t *snapshot = NULL;
+    if (custom_data != nil) {
+        size_t len = custom_data.length;
+        snapshot = malloc(sizeof(*snapshot) + len);
+        if (snapshot == NULL) {
+            PLCF_DEBUG("Failed to allocate the custom data snapshot; the previous custom data is kept");
+            return;
+        }
+
+        snapshot->len = len;
+        if (len > 0) {
+            memcpy(snapshot->bytes, custom_data.bytes, len);
+        }
     }
 
-    /* Save the user data */
-    if (custom_data != nil) {
-        plprotobuf_cbinary_data_init(&writer->custom_data, custom_data.bytes, custom_data.length);
-    }
+    /* Publish it, and retire the snapshot it replaces */
+    plcrash_log_writer_custom_data_t *replaced = atomic_exchange(&writer->custom_data, snapshot);
+    free(writer->retired_custom_data);
+    writer->retired_custom_data = replaced;
 }
 
 /**
@@ -572,9 +588,10 @@ void plcrash_log_writer_free (plcrash_log_writer_t *writer) {
             free(writer->uncaught_exception.callstack);
     }
 
-    if (writer->custom_data.data) {
-        plprotobuf_cbinary_data_free(&writer->custom_data);
-    }
+    /* Free the custom data */
+    free(atomic_exchange(&writer->custom_data, NULL));
+    free(writer->retired_custom_data);
+    writer->retired_custom_data = NULL;
 }
 
 /**
@@ -1408,9 +1425,14 @@ plcrash_error_t plcrash_log_writer_write (plcrash_log_writer_t *writer,
         plcrash_writer_write_signal(file, siginfo);
     }
 
-    /* Custom data */
-    if (writer->custom_data.data) {
-        plcrash_writer_pack(file, PLCRASH_PROTO_CUSTOM_DATA_ID, PLPROTOBUF_C_TYPE_BYTES, &writer->custom_data);
+    /* Custom data: one atomic load of a complete snapshot. No lock and no allocation here. */
+    plcrash_log_writer_custom_data_t *custom_data = atomic_load(&writer->custom_data);
+    if (custom_data != NULL) {
+        PLProtobufCBinaryData custom_data_value = {
+            .len = custom_data->len,
+            .data = custom_data->bytes
+        };
+        plcrash_writer_pack(file, PLCRASH_PROTO_CUSTOM_DATA_ID, PLPROTOBUF_C_TYPE_BYTES, &custom_data_value);
     }
     
     plcrash_async_symbol_cache_free(&findContext);
