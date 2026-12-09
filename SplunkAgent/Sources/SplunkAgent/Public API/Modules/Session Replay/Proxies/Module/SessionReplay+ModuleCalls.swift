@@ -51,16 +51,26 @@ extension SessionReplay {
     /// first out order, so calls queued earlier run first.
     ///
     /// When another thread makes module calls, a caller that waits for its turn waits until no thread
-    /// makes them, then decides and makes its calls itself. So `start()` and `stop()` call the module on
-    /// the caller's thread before they return, and the session check and the module calls that depend
-    /// on it stay one step. A caller that does not wait decides and queues its calls, and returns: the
-    /// other thread makes them after the calls queued before them. The session's transition handlers
-    /// do not wait. They run on the main thread, and the module call in progress can wait for the main
-    /// thread, for example in an app's status observer that calls `DispatchQueue.main.sync`.
+    /// makes them, then decides and makes its calls itself. So `start()` and `stop()` off the main
+    /// thread call the module on the caller's thread before they return, and the session check and the
+    /// module calls that depend on it stay one step. A caller that does not wait decides and queues its
+    /// calls, and returns: the other thread makes them after the calls queued before them. No caller on
+    /// the main thread waits: neither the session's transition handlers, which run there, nor `start()`
+    /// and `stop()` called there. The module call in progress can wait for the main thread, for example
+    /// when the module posts a status change and an app's observer added with `queue: .main` handles
+    /// it, or in an observer that calls `DispatchQueue.main.sync`.
     ///
     /// Either way the calls are decided under `recordingLock` and run from one queue, first in, first
     /// out, by one thread at a time, so they run in the order they were decided, never overlap, and
     /// none is lost: the thread that makes them checks the queue under the lock before it stops.
+    ///
+    /// Because main-thread callers do not wait, their calls can run on an app thread that calls
+    /// `start()` or `stop()`: a held start, the stop at a session end, the cut at a session rotation, and the calls
+    /// of `start()` and `stop()` made on the main thread. Session Replay 2.0.0 has no locking, and the
+    /// main thread also changes its recording state, so such a call can race with the module's own
+    /// work on the main thread. This only widens a race the app already has when it calls `start()` or
+    /// `stop()` off the main thread. An app that calls them only on the main thread gets no module call
+    /// off the main thread.
     ///
     /// - Parameters:
     ///   - waitsForOtherThread: Whether to wait while another thread makes module calls, instead of
