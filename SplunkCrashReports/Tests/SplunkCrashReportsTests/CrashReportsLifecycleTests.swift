@@ -21,8 +21,8 @@ import XCTest
 @testable import SplunkCommon
 @testable import SplunkCrashReports
 
-/// Tests for `initializeCrashReporter`, `crashReportUpdateScreenName`,
-/// and `appStateHandler` in `CrashReports.swift`.
+/// Tests for `initializeCrashReporter` and `crashReportUpdateScreenName` in `CrashReports.swift`,
+/// and `appStateHandler` in `CrashReports+Formatting.swift`.
 ///
 /// `appStateHandler(report:)` requires a `PLCrashReport` instance and
 /// can only be fully tested with real crash data. The shared-state
