@@ -220,17 +220,6 @@ public class CrashReports {
     // MARK: - Private methods
 
 
-    /// Updates the span name with report data.
-    ///
-    /// Only updates if the provided name is not empty.
-    func updateSpanName(_ name: String) {
-        guard !name.isEmpty else {
-            return
-        }
-
-        crashSpanName = name
-    }
-
     /// Returns true if debugger is attached.
     private func isDebuggerAttached() -> Bool {
         var debuggerIsAttached = false
@@ -299,19 +288,6 @@ public class CrashReports {
         dataUpdateTimer = Timer.scheduledTimer(withTimeInterval: repeatSeconds, repeats: true) { _ in
             self.updateDeviceStats()
         }
-    }
-
-    /// AppState handler.
-    func appStateHandler(report: SPLKPLCrashReport) -> String {
-        var appState = CrashReportConstants.unknownValue
-        if let sharedState {
-            let timebasedAppState =
-                sharedState.applicationState(for: report.systemInfo.timestamp)
-                ?? CrashReportConstants.unknownValue
-
-            appState = timebasedAppState
-        }
-        return appState
     }
 
     func send(
