@@ -40,6 +40,9 @@ final class SessionReplay: SessionReplayModule {
     /// The effective sampling rate for session replay.
     let effectiveSamplingRate: Double
 
+    /// The module calls that start, stop and cut a recording.
+    unowned let recordingControl: any SessionReplayRecordingControl
+
 
     // MARK: - Test support
 
@@ -48,9 +51,14 @@ final class SessionReplay: SessionReplayModule {
 
     // MARK: - Initialization
 
-    init(for module: CiscoSessionReplay.SessionReplay, samplingRate: Double = 0.2) {
+    init(
+        for module: CiscoSessionReplay.SessionReplay,
+        samplingRate: Double = 0.2,
+        recordingControl: (any SessionReplayRecordingControl)? = nil
+    ) {
         self.module = module
         effectiveSamplingRate = samplingRate
+        self.recordingControl = recordingControl ?? module
         logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "SessionReplay")
 
         // Monitor session changes in the agent
