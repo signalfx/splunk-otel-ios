@@ -16,21 +16,43 @@ limitations under the License.
 */
 
 internal import CiscoSessionReplay
+import Foundation
 
 extension SessionReplay {
 
     // MARK: - Recording management
 
+    // `start()` and `stop()` call the module on the caller's thread. Session transitions call it
+    // on the main thread. Each side holds `recordingLock` for its session check and the module
+    // call, so a call from another thread cannot interleave with a session change: a `start()`
+    // that finds a session starts the module before the session end stops it, and a `start()`
+    // that finds none is held until the next session creation.
+
     @discardableResult
     func start() -> any SessionReplayModule {
-        recordingControl.startRecording()
+        recordingLock.withLock {
+            recordingRequested = true
+
+            guard hasCurrentSession() else {
+                // The handler of the next session creation starts the module.
+                isStartHeld = true
+
+                return
+            }
+
+            startModuleForCurrentSessionLocked()
+        }
 
         return self
     }
 
     @discardableResult
     func stop() -> any SessionReplayModule {
-        recordingControl.stopRecording()
+        recordingLock.withLock {
+            recordingRequested = false
+            isStartHeld = false
+            stopModuleLocked()
+        }
 
         return self
     }
