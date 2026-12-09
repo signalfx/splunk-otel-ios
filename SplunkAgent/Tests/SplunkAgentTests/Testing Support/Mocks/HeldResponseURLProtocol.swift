@@ -31,13 +31,29 @@ final class HeldResponseURLProtocol: URLProtocol {
 
     // MARK: - Private
 
-    // Safety: the registry is guarded by `lock`. URLSession starts loading on its own thread while the
-    // test registers expectations and releases responses on the main thread.
-    private static let lock = NSLock()
-    private static var loadingStarted: [String: XCTestExpectation] = [:]
-    private static var heldRequests: [String: HeldResponseURLProtocol] = [:]
+    private struct RequestState {
+        var loadingStarted: [String: XCTestExpectation] = [:]
+        var heldRequests: [String: HeldResponseURLProtocol] = [:]
+    }
 
-    // Written in `startLoading()` before the instance is published under `lock`, then read only
+    /// Synchronizes pending expectations and held requests.
+    ///
+    /// Callers fulfill expectations and schedule delivery after releasing the lock.
+    private final class RequestRegistry: @unchecked Sendable {
+
+        private let lock = NSLock()
+        private var state = RequestState()
+
+        func withState<Result>(_ body: (inout RequestState) -> Result) -> Result {
+            lock.withLock {
+                body(&state)
+            }
+        }
+    }
+
+    private static let registry = RequestRegistry()
+
+    // Written in `startLoading()` before the instance is published in the registry, then read only
     // through the registry or on the client thread.
     private var clientThread: Thread?
     private var clientModes: [String] = []
@@ -74,9 +90,7 @@ final class HeldResponseURLProtocol: URLProtocol {
     static func expectLoadingStarted(for url: URL, in testCase: XCTestCase) -> XCTestExpectation {
         let expectation = testCase.expectation(description: "Request \(url.path) started loading")
 
-        lock.lock()
-        loadingStarted[url.path] = expectation
-        lock.unlock()
+        registry.withState { $0.loadingStarted[url.path] = expectation }
 
         return expectation
     }
@@ -85,19 +99,14 @@ final class HeldResponseURLProtocol: URLProtocol {
     ///
     /// Returns `false` if no request for `url` is loading.
     static func releaseResponse(for url: URL) -> Bool {
-        lock.lock()
-        let held = heldRequests.removeValue(forKey: url.path)
-        lock.unlock()
+        let held = registry.withState { $0.heldRequests.removeValue(forKey: url.path) }
 
         return held?.scheduleResponse() ?? false
     }
 
     /// Forgets every held request and pending expectation.
     static func reset() {
-        lock.lock()
-        loadingStarted.removeAll()
-        heldRequests.removeAll()
-        lock.unlock()
+        registry.withState { $0 = RequestState() }
     }
 
 
@@ -121,10 +130,10 @@ final class HeldResponseURLProtocol: URLProtocol {
 
         let path = request.url?.path ?? ""
 
-        Self.lock.lock()
-        Self.heldRequests[path] = self
-        let started = Self.loadingStarted.removeValue(forKey: path)
-        Self.lock.unlock()
+        let started = Self.registry.withState { state in
+            state.heldRequests[path] = self
+            return state.loadingStarted.removeValue(forKey: path)
+        }
 
         started?.fulfill()
     }
@@ -134,11 +143,11 @@ final class HeldResponseURLProtocol: URLProtocol {
 
         let path = request.url?.path ?? ""
 
-        Self.lock.lock()
-        if Self.heldRequests[path] === self {
-            Self.heldRequests[path] = nil
+        Self.registry.withState { state in
+            if state.heldRequests[path] === self {
+                state.heldRequests[path] = nil
+            }
         }
-        Self.lock.unlock()
     }
 
 
