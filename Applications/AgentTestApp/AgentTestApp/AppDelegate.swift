@@ -15,10 +15,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import ADEUMInstrumentation
 import OpenTelemetryApi
 import SplunkAgent
 import SplunkNetwork
 import UIKit
+
+// Set APPD_STARTUP_ORDER in the AgentTestApp target's Build Settings, then rebuild.
+// - APPD_FIRST: Initialize AppDynamics before calling SplunkRum.install.
+// - APPD_SECOND: Initialize AppDynamics after the SplunkRum.install call.
+// - APPD_DISABLED (default): Run the Splunk baseline without initializing AppDynamics.
+// For either enabled mode, set APPDYNAMICS_EUM_APP_KEY in the local Xcode scheme under Run > Arguments.
+#if !APPD_FIRST && !APPD_SECOND && !APPD_DISABLED
+    #error("Set APPD_STARTUP_ORDER to APPD_FIRST, APPD_SECOND, or APPD_DISABLED.")
+#endif
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -26,7 +36,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // MARK: - Application lifecycle
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        #if APPD_FIRST
+            startAppDynamicsIfConfigured()
+        #endif
 
         // Alternative deprecated Builder setup
         //        let builder = SplunkRumBuilder(
@@ -68,6 +80,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         catch {
             print("Unable to start the Splunk agent. Check the endpoint in the local Xcode Run scheme.")
         }
+
+        #if APPD_SECOND
+            startAppDynamicsIfConfigured()
+        #endif
 
         // Navigation Instrumentation
         SplunkRum.shared.navigation.preferences.enableAutomatedTracking = true
