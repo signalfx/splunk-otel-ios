@@ -33,6 +33,7 @@ struct DefaultSessionApplicationStateTests {
 
     /// `NSObject` has no `shared` getter, so it stands for a class that has no application object.
     @Test
+    @MainActor
     func classWithoutSharedApplicationReadsNoApplication() {
         #expect(DefaultSession.createdSharedApplication(of: NSObject.self) == nil)
     }
