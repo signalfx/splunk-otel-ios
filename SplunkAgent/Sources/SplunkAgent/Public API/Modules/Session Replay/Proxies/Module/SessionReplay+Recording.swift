@@ -15,21 +15,53 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+internal import CiscoSessionReplay
+
 extension SessionReplay {
 
     // MARK: - Recording management
 
     @discardableResult
     func start() -> any SessionReplayModule {
-        module.start()
+        recordingControl.startRecording()
 
         return self
     }
 
     @discardableResult
     func stop() -> any SessionReplayModule {
-        module.stop()
+        recordingControl.stopRecording()
 
         return self
+    }
+}
+
+
+/// The module calls that drive a recording.
+///
+/// The proxy makes these calls through this protocol, so a test can observe them.
+protocol SessionReplayRecordingControl: AnyObject {
+
+    /// Calls the module's `start()`.
+    func startRecording()
+
+    /// Calls the module's `stop()`.
+    func stopRecording()
+
+    /// Calls the module's `startNewDataChunk()`.
+    func startNextDataChunk()
+}
+
+extension CiscoSessionReplay.SessionReplay: SessionReplayRecordingControl {
+    func startRecording() {
+        start()
+    }
+
+    func stopRecording() {
+        stop()
+    }
+
+    func startNextDataChunk() {
+        startNewDataChunk()
     }
 }
