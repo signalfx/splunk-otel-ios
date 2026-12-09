@@ -274,7 +274,7 @@ extension DefaultSession {
 
     // MARK: - Did-reset queue
 
-    /// Queues the public did-reset notification for the transition, then the internal transition notification.
+    /// Queues the notifications of the transition: the internal transition notification, then the public did-reset one.
     ///
     /// Callers hold the access queue and make the change in the same critical section, so the queue order is
     /// the order of the changes. They call ``SessionResetNotifications/postQueuedOnMainThread()`` after they
