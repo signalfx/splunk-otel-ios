@@ -18,7 +18,7 @@ limitations under the License.
 import Foundation
 
 /// Represents information about the life of one unique session.
-struct SessionItem: Codable, Equatable {
+struct SessionItem: Codable, Equatable, Sendable {
 
     // MARK: - Public
 
