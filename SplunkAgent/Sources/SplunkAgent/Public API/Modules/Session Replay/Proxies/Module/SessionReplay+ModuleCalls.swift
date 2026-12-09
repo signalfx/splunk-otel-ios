@@ -30,6 +30,11 @@ extension SessionReplay {
         /// Calls the module's `stop()`.
         case stop
 
+        /// Calls the module's `stop()` only if the module records.
+        ///
+        /// The module reads its own state when the call is made, after the calls queued before it.
+        case stopIfRecording
+
         /// Ends the current data chunk and begins a new one, so a chunk belongs to exactly one session.
         ///
         /// `startNewDataChunk()` is the only cut point the recording module exposes. The recording
@@ -88,10 +93,10 @@ extension SessionReplay {
             let call = pendingModuleCalls.removeFirst()
 
             recordingLock.unlock()
-            make(call)
+            let madeCall = make(call)
             recordingLock.lock()
 
-            count(call)
+            count(madeCall)
         }
 
         moduleCallThread = nil
@@ -101,7 +106,9 @@ extension SessionReplay {
     /// Makes one module call.
     ///
     /// Callers do not hold `recordingLock`.
-    private func make(_ call: ModuleCall) {
+    ///
+    /// - Returns: The call made, or `nil` when the call was not needed.
+    private func make(_ call: ModuleCall) -> ModuleCall? {
         switch call {
         case .start:
             recordingControl.startRecording()
@@ -109,15 +116,30 @@ extension SessionReplay {
         case .stop:
             recordingControl.stopRecording()
 
+        case .stopIfRecording:
+            guard recordingControl.isRecording else {
+                return nil
+            }
+
+            recordingControl.stopRecording()
+
+            return .stop
+
         case .cut:
             recordingControl.startNextDataChunk()
         }
+
+        return call
     }
 
     /// Counts a module call for unit tests.
     ///
     /// Callers hold `recordingLock`.
-    private func count(_ call: ModuleCall) {
+    private func count(_ call: ModuleCall?) {
+        guard let call else {
+            return
+        }
+
         switch call {
         case .start:
             startOperationsCount += 1
@@ -127,6 +149,9 @@ extension SessionReplay {
 
         case .cut:
             cutOperationsCount += 1
+
+        case .stopIfRecording:
+            break
         }
     }
 }
