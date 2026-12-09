@@ -76,6 +76,9 @@ protocol SessionReplayRecordingControl: AnyObject {
 
     /// Calls the module's `startNewDataChunk()`.
     func startNextDataChunk()
+
+    /// Whether the module records now.
+    var isRecording: Bool { get }
 }
 
 extension CiscoSessionReplay.SessionReplay: SessionReplayRecordingControl {
@@ -89,5 +92,9 @@ extension CiscoSessionReplay.SessionReplay: SessionReplayRecordingControl {
 
     func startNextDataChunk() {
         startNewDataChunk()
+    }
+
+    var isRecording: Bool {
+        state.isRecording
     }
 }
