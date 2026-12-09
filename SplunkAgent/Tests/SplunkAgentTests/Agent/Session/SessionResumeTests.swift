@@ -82,7 +82,7 @@ final class SessionResumeTests: XCTestCase {
         XCTAssertNil(fixture.session.currentSessionId)
         XCTAssertEqual(
             fixture.log.entries,
-            ["will:session-1 current:session-1", "did:nil previous:session-1 current:nil", "ended:session-1"]
+            ["will:session-1 current:session-1", "ended:session-1", "did:nil previous:session-1 current:nil"]
         )
         XCTAssertTrue(fixture.scheduler.pendingDeadlines.isEmpty)
 
@@ -143,9 +143,9 @@ final class SessionResumeTests: XCTestCase {
                 fixture.log.entries,
                 [
                     "will:session-1 current:session-1",
+                    "rotated:nil->session-2",
                     "held:session-2 previous:-",
-                    "did:session-2 current:session-2",
-                    "rotated:nil->session-2"
+                    "did:session-2 current:session-2"
                 ],
                 "deadline call first: \(deadlineCallFirst)"
             )
@@ -166,10 +166,10 @@ final class SessionResumeTests: XCTestCase {
     /// The end of session 1 with no replacement, then the creation of session 2.
     private static let expiryThenNextSession = [
         "will:session-1 current:session-1",
-        "did:nil previous:session-1 current:nil",
         "ended:session-1",
+        "did:nil previous:session-1 current:nil",
+        "created:session-2",
         "held:session-2 previous:-",
-        "did:session-2 current:session-2",
-        "created:session-2"
+        "did:session-2 current:session-2"
     ]
 }

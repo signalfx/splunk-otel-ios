@@ -99,7 +99,7 @@ final class SessionBackgroundIntervalTests: XCTestCase {
 
         XCTAssertEqual(
             fixture.log.entries,
-            ["held:session-1 previous:-", "did:session-1 current:session-1", "created:session-1"]
+            ["created:session-1", "held:session-1 previous:-", "did:session-1 current:session-1"]
         )
     }
 
@@ -139,9 +139,9 @@ final class SessionBackgroundIntervalTests: XCTestCase {
                 fixture.log.entries,
                 [
                     "will:session-1 current:session-1",
+                    "rotated:nil->session-2",
                     "held:session-2 previous:-",
-                    "did:session-2 current:session-2",
-                    "rotated:nil->session-2"
+                    "did:session-2 current:session-2"
                 ],
                 route
             )
@@ -242,9 +242,9 @@ final class SessionBackgroundIntervalTests: XCTestCase {
                 fixture.log.entries,
                 [
                     "will:session-1 current:session-1",
+                    "rotated:nil->session-2",
                     "held:session-2 previous:-",
-                    "did:session-2 current:session-2",
-                    "rotated:nil->session-2"
+                    "did:session-2 current:session-2"
                 ],
                 route
             )

@@ -78,7 +78,7 @@ final class SessionMainThreadExpiryTests: XCTestCase {
         wait(for: [ended], timeout: 5)
 
         // The did-reset has no ID: the session ended without a replacement.
-        XCTAssertEqual(log.entries, ["will:\(sessionId) main:true", "did main:true", "ended:\(sessionId) main:true"])
+        XCTAssertEqual(log.entries, ["will:\(sessionId) main:true", "ended:\(sessionId) main:true", "did main:true"])
         XCTAssertNil(session.currentSessionId)
         XCTAssertEqual(model.sessions.map(\.id), [sessionId])
         XCTAssertEqual(model.sessions.first?.end, backgroundDate.addingTimeInterval(0.2))
