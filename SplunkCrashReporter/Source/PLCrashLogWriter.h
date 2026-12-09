@@ -46,6 +46,7 @@ extern "C" {
 #import "PLCrashLogWriterEncoding.h"
 
 #include <uuid/uuid.h>
+#include <stdatomic.h>
 
 /**
  * @internal
@@ -57,6 +58,21 @@ extern "C" {
  *
  * @{
  */
+
+/**
+ * @internal
+ *
+ * One complete copy of the custom data, published to the crash writer as a whole.
+ *
+ * A snapshot is built in full before it is published, and is not changed after that.
+ */
+typedef struct plcrash_log_writer_custom_data {
+    /** The number of bytes in @a bytes. */
+    size_t len;
+
+    /** The custom data bytes. */
+    uint8_t bytes[];
+} plcrash_log_writer_custom_data_t;
 
 /**
  * @internal
@@ -158,8 +174,18 @@ typedef struct plcrash_log_writer {
         size_t callstack_count;
     } uncaught_exception;
 
-    /** Custom user data */
-    PLProtobufCBinaryData custom_data;
+    /**
+     * Custom user data: the current snapshot, or NULL. The setter replaces it with one atomic exchange, and
+     * the crash writer reads it with one atomic load, so the crash writer sees either the whole old
+     * snapshot or the whole new one.
+     */
+    _Atomic(plcrash_log_writer_custom_data_t *) custom_data;
+
+    /**
+     * The snapshot that @a custom_data held before the current one, kept alive until the next replacement.
+     * Only the setter and plcrash_log_writer_free() use it.
+     */
+    plcrash_log_writer_custom_data_t *retired_custom_data;
 
 } plcrash_log_writer_t;
 
