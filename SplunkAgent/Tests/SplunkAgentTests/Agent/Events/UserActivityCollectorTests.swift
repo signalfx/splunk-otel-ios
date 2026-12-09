@@ -189,6 +189,24 @@ final class UserActivityCollectorTests: XCTestCase {
     }
 
 
+    // MARK: - Discard
+
+    func testDiscardTimestampsKeepsBothBounds() {
+        let collector = makeRecordingCollector()
+        collector.record(at: Date(timeIntervalSince1970: 1.0)) // on the start bound
+        collector.record(at: Date(timeIntervalSince1970: 1.5)) // inside
+        collector.record(at: Date(timeIntervalSince1970: 2.0)) // on the end bound
+
+        collector.discardTimestamps(after: 1_000, before: 2_000)
+
+        // Adjacent bounds leave nothing strictly between them
+        collector.discardTimestamps(after: 1_000, before: 1_001)
+
+        let remaining = collector.flush(startMs: 0, endMs: 3_000)
+        XCTAssertEqual(remaining.timestamps.sorted(), [1_000, 2_000])
+    }
+
+
     // MARK: - Buffer cap
 
     func testBufferCapAmortizedTrim() {
