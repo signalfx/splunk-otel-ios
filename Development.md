@@ -50,7 +50,7 @@ xcodebuild test -scheme SplunkAgent -destination 'platform=iOS Simulator,name=iP
 
 The classification and duration tests supply fixed timestamps to `AppStartReducer.reduce` or `AppStart.process(event:)`. For hybrid launches, the tests supply the snapshot's receipt time separately from its captured lifecycle timestamps. This lets the tests model hours in the background, late delivery, and missing events without waiting for the system clock.
 
-These sequences assume the native observer supplies the event and launch origin. `AppStartObservationTests.swift` covers notification wiring. DefaultSession lifecycle synchronization is tracked separately. [DEMRUM-6900](https://splunk.atlassian.net/browse/DEMRUM-6900)
+These sequences assume the native observer supplies the event and launch origin. `AppStartObservationTests.swift` covers notification wiring. DefaultSession lifecycle synchronization is tracked separately.
 
 ### Linting
 
