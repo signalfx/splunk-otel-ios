@@ -43,6 +43,7 @@ extension AppStartTests {
     func testDelayedHybridHandoffUsesCapturedActivationAsEnd() throws {
         let processStart = Date(timeIntervalSinceReferenceDate: 2_000)
         let didBecomeActive = processStart.addingTimeInterval(0.287)
+        let nativeDidBecomeActive = didBecomeActive.addingTimeInterval(0.2)
         let receivedAt = processStart.addingTimeInterval(13 * 60 * 60)
         let (appStart, destination) = configuredAppStart(processStart: processStart)
         let snapshot = AppStartLifecycleSnapshot(
@@ -52,7 +53,7 @@ extension AppStartTests {
             didBecomeActive: didBecomeActive
         )
 
-        appStart.process(event: .didBecomeActive(didBecomeActive))
+        appStart.process(event: .didBecomeActive(nativeDidBecomeActive))
         XCTAssertNil(destination.storedAppStart)
         appStart.process(event: .hybridSnapshot(snapshot, receivedAt: receivedAt))
 
