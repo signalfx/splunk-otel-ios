@@ -51,6 +51,7 @@ final class NetworkObservationRecorder {
             guard expectations.indices.contains(index) else {
                 return
             }
+
             expectations[index].fulfill()
         }
     }

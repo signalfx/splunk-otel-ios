@@ -144,6 +144,7 @@ public class NetworkMonitor {
             guard let self else {
                 return
             }
+
             scheduleRadioChange(queue) { [weak self] in
                 self?.queue
                     .async { [weak self] in
@@ -157,6 +158,7 @@ public class NetworkMonitor {
             guard let self, isDetecting, detectionGeneration == generation else {
                 return
             }
+
             networkChangeEvent.radioType =
                 networkChangeEvent.connectionType == .cellular
                 ? radioProvider.currentRadioType
