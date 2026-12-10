@@ -43,20 +43,40 @@ extension AppStartTests {
     func testDelayedHybridHandoffUsesCapturedActivationAsEnd() throws {
         let processStart = Date(timeIntervalSinceReferenceDate: 2_000)
         let didBecomeActive = processStart.addingTimeInterval(0.287)
+        let nativeDidBecomeActive = didBecomeActive.addingTimeInterval(0.2)
+        let receivedAt = processStart.addingTimeInterval(13 * 60 * 60)
         let (appStart, destination) = configuredAppStart(processStart: processStart)
-
-        appStart.track(
-            initialLifecycle: AppStartLifecycleSnapshot(
-                launchOrigin: .foreground,
-                didFinishLaunching: processStart.addingTimeInterval(0.1),
-                willEnterForeground: nil,
-                didBecomeActive: didBecomeActive
-            )
+        let snapshot = AppStartLifecycleSnapshot(
+            launchOrigin: .foreground,
+            didFinishLaunching: processStart.addingTimeInterval(0.1),
+            willEnterForeground: nil,
+            didBecomeActive: didBecomeActive
         )
 
+        appStart.process(event: .didBecomeActive(nativeDidBecomeActive))
+        XCTAssertNil(destination.storedAppStart)
+        appStart.process(event: .hybridSnapshot(snapshot, receivedAt: receivedAt))
+
         let span = try XCTUnwrap(destination.storedAppStart)
+        XCTAssertEqual(span.type, .cold)
+        XCTAssertEqual(span.start, processStart)
         XCTAssertEqual(span.end, didBecomeActive)
         XCTAssertEqual(span.end.timeIntervalSince(span.start), 0.287, accuracy: 0.000001)
+    }
+
+    func testLaunchTimestampAfterActivationIsSuppressed() {
+        let processStart = Date(timeIntervalSinceReferenceDate: 2_500)
+        let active = processStart.addingTimeInterval(0.5)
+        let (appStart, destination) = configuredAppStart(processStart: processStart)
+
+        appStart.process(event: .didBecomeActive(active))
+        XCTAssertNil(destination.storedAppStart)
+        XCTAssertNil(appStart.suppressionReason)
+
+        appStart.process(event: .didFinishLaunching(active.addingTimeInterval(0.001), .foreground))
+
+        XCTAssertNil(destination.storedAppStart)
+        XCTAssertEqual(appStart.suppressionReason, .invalidTimestampOrder)
     }
 
     func testBackgroundResidenceIsExcludedFromWarmStart() throws {
@@ -65,14 +85,13 @@ extension AppStartTests {
         let active = foreground.addingTimeInterval(0.4)
         let (appStart, destination) = configuredAppStart(processStart: processStart)
 
-        appStart.track(
-            initialLifecycle: AppStartLifecycleSnapshot(
-                launchOrigin: .background,
-                didFinishLaunching: processStart.addingTimeInterval(0.1),
-                willEnterForeground: foreground,
-                didBecomeActive: active
-            )
+        let snapshot = AppStartLifecycleSnapshot(
+            launchOrigin: .background,
+            didFinishLaunching: processStart.addingTimeInterval(0.1),
+            willEnterForeground: foreground,
+            didBecomeActive: active
         )
+        appStart.process(event: .hybridSnapshot(snapshot, receivedAt: active))
 
         let span = try XCTUnwrap(destination.storedAppStart)
         XCTAssertEqual(span.type, .warm)
@@ -87,14 +106,13 @@ extension AppStartTests {
         let active = foreground.addingTimeInterval(0.5)
         let (appStart, destination) = configuredAppStart(processStart: processStart)
 
-        appStart.track(
-            initialLifecycle: AppStartLifecycleSnapshot(
-                launchOrigin: .background,
-                didFinishLaunching: processStart.addingTimeInterval(0.1),
-                willEnterForeground: nil,
-                didBecomeActive: nil
-            )
+        let snapshot = AppStartLifecycleSnapshot(
+            launchOrigin: .background,
+            didFinishLaunching: processStart.addingTimeInterval(0.1),
+            willEnterForeground: nil,
+            didBecomeActive: nil
         )
+        appStart.process(event: .hybridSnapshot(snapshot, receivedAt: processStart.addingTimeInterval(1)))
 
         XCTAssertNil(destination.storedAppStart)
         XCTAssertNil(appStart.suppressionReason)
@@ -106,18 +124,13 @@ extension AppStartTests {
         XCTAssertEqual(span.type, .warm)
         XCTAssertEqual(span.start, foreground)
         XCTAssertEqual(span.end, active)
+        XCTAssertEqual(span.end.timeIntervalSince(span.start), 0.5, accuracy: 0.000001)
     }
 
     func testBackgroundLaunchWithoutForegroundSuppressesAtTermination() {
-        let (appStart, destination) = configuredAppStart()
-        appStart.track(
-            initialLifecycle: AppStartLifecycleSnapshot(
-                launchOrigin: .background,
-                didFinishLaunching: Date(),
-                willEnterForeground: nil,
-                didBecomeActive: nil
-            )
-        )
+        let processStart = Date(timeIntervalSinceReferenceDate: 4_500)
+        let (appStart, destination) = configuredAppStart(processStart: processStart)
+        appStart.process(event: .didFinishLaunching(processStart.addingTimeInterval(0.25), .background))
 
         appStart.process(event: .willTerminate)
 
@@ -132,33 +145,34 @@ extension AppStartTests {
         let (appStart, destination) = configuredAppStart(processStart: processStart)
         appStart.prewarmDetected = true
 
-        appStart.track(
-            initialLifecycle: AppStartLifecycleSnapshot(
-                launchOrigin: .foreground,
-                didFinishLaunching: processStart.addingTimeInterval(0.1),
-                willEnterForeground: foreground,
-                didBecomeActive: active
-            )
+        let snapshot = AppStartLifecycleSnapshot(
+            launchOrigin: .foreground,
+            didFinishLaunching: processStart.addingTimeInterval(0.1),
+            willEnterForeground: foreground,
+            didBecomeActive: active
         )
+        appStart.process(event: .hybridSnapshot(snapshot, receivedAt: active.addingTimeInterval(1)))
 
         let span = try XCTUnwrap(destination.storedAppStart)
         XCTAssertEqual(span.type, .warm)
         XCTAssertEqual(span.start, foreground)
+        XCTAssertEqual(span.end, active)
+        XCTAssertEqual(span.end.timeIntervalSince(span.start), 0.3, accuracy: 0.000001)
     }
 
     func testPrewarmWithoutForegroundBoundaryIsSuppressed() {
         let processStart = Date(timeIntervalSinceReferenceDate: 5_500)
+        let active = processStart.addingTimeInterval(120)
         let (appStart, destination) = configuredAppStart(processStart: processStart)
         appStart.prewarmDetected = true
 
-        appStart.track(
-            initialLifecycle: AppStartLifecycleSnapshot(
-                launchOrigin: .unknown,
-                didFinishLaunching: processStart.addingTimeInterval(0.1),
-                willEnterForeground: nil,
-                didBecomeActive: processStart.addingTimeInterval(1)
-            )
+        let snapshot = AppStartLifecycleSnapshot(
+            launchOrigin: .unknown,
+            didFinishLaunching: processStart.addingTimeInterval(0.1),
+            willEnterForeground: nil,
+            didBecomeActive: active
         )
+        appStart.process(event: .hybridSnapshot(snapshot, receivedAt: active.addingTimeInterval(1)))
 
         XCTAssertNil(destination.storedAppStart)
         XCTAssertEqual(appStart.suppressionReason, .missingForegroundBoundary)
@@ -217,6 +231,7 @@ extension AppStartTests {
 
         appStart.process(event: .didEnterBackground)
 
+        XCTAssertNil(destination.storedAppStart)
         XCTAssertEqual(appStart.suppressionReason, .unknownLaunchOrigin)
     }
 
@@ -340,6 +355,7 @@ extension AppStartTests {
         let destination = DebugDestination()
         let appStart = AppStart()
         appStart.processStartTimestamp = processStart
+        appStart.prewarmDetected = false
         appStart.destination = destination
 
         return (appStart, destination)
