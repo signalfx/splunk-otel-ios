@@ -40,6 +40,11 @@ extension DefaultSession {
             }
 
             isRefreshing = true
+            if let backgroundDurationBeforeRefreshing {
+                hasPendingBackgroundTimeout = backgroundDurationBeforeRefreshing > sessionTimeout
+                self.backgroundDurationBeforeRefreshing = nil
+            }
+
             scheduleDeadlineLocked()
             return true
         }
@@ -70,7 +75,7 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.returnFromBackground()
+                self?.returnFromBackground(inferredBackgroundLaunch: true)
             }
 
             // The application is active. The foreground entry before it has usually cleared the
@@ -81,7 +86,7 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.returnFromBackground()
+                self?.returnFromBackground(inferredBackgroundLaunch: false)
             }
 
             // The application is being terminated
@@ -122,20 +127,28 @@ extension DefaultSession {
 
     /// Rotates a session that stayed in the background for too long, at a foreground entry or an activation.
     ///
-    /// An installation's state check that still waits for the state is decided first, as a background
-    /// launch: the main thread has not run since the installation, so the app was in the background.
-    /// Before ``startRefreshing()`` the entry is only recorded, and that method handles it.
-    private func returnFromBackground() {
-        settleLaunchCheck(inBackground: true)
+    /// A foreground entry can end a background launch before its initial state check runs.
+    /// Activation can also follow a foreground interruption, so it only ends an existing stay.
+    private func returnFromBackground(inferredBackgroundLaunch: Bool) {
+        let timestamp = Date()
+        settleLaunchCheck(inBackground: inferredBackgroundLaunch)
 
         let shouldRefresh = accessQueue.sync {
-            let hadBackgroundEntry = enterBackground != nil
-            if hadBackgroundEntry {
-                hasPendingBackgroundTimeout = hasPendingBackgroundTimeout || isInBackgroundTooLong()
-                enterBackground = nil
-                scheduleDeadlineLocked()
+            guard let enterBackground else {
+                return false
             }
-            return isRefreshing && hadBackgroundEntry
+
+            let duration = timestamp.timeIntervalSince(enterBackground)
+            if isRefreshing {
+                hasPendingBackgroundTimeout = hasPendingBackgroundTimeout || duration > sessionTimeout
+            }
+            else {
+                backgroundDurationBeforeRefreshing = max(backgroundDurationBeforeRefreshing ?? duration, duration)
+            }
+
+            self.enterBackground = nil
+            scheduleDeadlineLocked()
+            return isRefreshing
         }
 
         if shouldRefresh {
@@ -158,8 +171,8 @@ extension DefaultSession {
     /// The state is known only on the main thread, once the application object exists. When it is unknown
     /// here, as in a SwiftUI `App.init`, which runs before that object exists, or off the main thread, it is
     /// read again on the main thread: at `didFinishLaunchingNotification` and on the main queue. The first of
-    /// these reads that knows the state decides; the other does nothing. A foreground entry or an activation
-    /// before then decides instead, as a background launch.
+    /// these reads that knows the state decides; the other does nothing. An earlier foreground entry
+    /// settles the check as a background launch. An earlier activation settles it without adding a mark.
     ///
     /// In scene and SwiftUI apps the state is `.background` during a foreground launch too; the foreground
     /// entry or the activation that follows clears the mark.

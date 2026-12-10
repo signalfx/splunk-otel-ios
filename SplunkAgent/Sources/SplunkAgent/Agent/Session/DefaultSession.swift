@@ -70,6 +70,11 @@ class DefaultSession: AgentSession {
     /// A later entry can start its own interval before this expiry is processed.
     var hasPendingBackgroundTimeout = false
 
+    /// The longest completed background stay before the session can read the installed agent's limit.
+    ///
+    /// Guarded by the access queue.
+    var backgroundDurationBeforeRefreshing: TimeInterval?
+
     /// Prevents automatic refreshes on a retained agent after test teardown.
     var automaticRefreshStopped = false
 
