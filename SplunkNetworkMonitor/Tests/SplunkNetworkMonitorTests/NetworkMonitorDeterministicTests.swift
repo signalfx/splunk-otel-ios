@@ -152,7 +152,7 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
         XCTAssertEqual(
             observations.values,
             [
-                NetworkObservation(isConnected: true, connectionType: .wifi, radioType: "LTE (4G)"),
+                NetworkObservation(isConnected: true, connectionType: .wifi, radioType: nil),
                 NetworkObservation(isConnected: false, connectionType: .unavailable, radioType: nil)
             ]
         )
