@@ -19,7 +19,6 @@ import Foundation
 internal import OpenTelemetryApi
 import SplunkCommon
 
-
 // MARK: - Public
 
 /// Represents the type of network connection available to the device.
@@ -122,41 +121,46 @@ public class NetworkMonitor {
     /// Call this method after setting up your `statusChangeHandler` if you want to receive
     /// network change callbacks.
     public func startDetection() {
-        performOnQueue {
-            guard !isDetecting else {
-                return
-            }
+        performOnQueue(startDetectionOnQueue)
+    }
 
-            isDetecting = true
-            detectionGeneration += 1
-            isInitialEvent = true
-            let generation = detectionGeneration
+    private func startDetectionOnQueue() {
+        guard !isDetecting else {
+            return
+        }
 
-            pathProvider.start(on: queue) { [weak self] update in
-                self?.queue.async { [weak self] in
+        isDetecting = true
+        detectionGeneration += 1
+        isInitialEvent = true
+        let generation = detectionGeneration
+
+        pathProvider.start(on: queue) { [weak self] update in
+            self?.queue
+                .async { [weak self] in
                     self?.handlePathUpdate(update, generation: generation)
                 }
+        }
+        radioProvider.start { [weak self] in
+            guard let self else {
+                return
             }
-            radioProvider.start { [weak self] in
-                guard let self else {
-                    return
-                }
-                scheduleRadioChange(queue) { [weak self] in
-                    self?.queue.async { [weak self] in
+            scheduleRadioChange(queue) { [weak self] in
+                self?.queue
+                    .async { [weak self] in
                         self?.handleRadioChange(generation: generation)
                     }
-                }
             }
+        }
 
-            // Read the radio type after path callbacks already queued by start, preserving their ordering.
-            queue.async { [weak self] in
-                guard let self, isDetecting, detectionGeneration == generation else {
-                    return
-                }
-                networkChangeEvent.radioType = networkChangeEvent.connectionType == .cellular
-                    ? radioProvider.currentRadioType
-                    : nil
+        // Read the radio type after path callbacks already queued by start, preserving their ordering.
+        queue.async { [weak self] in
+            guard let self, isDetecting, detectionGeneration == generation else {
+                return
             }
+            networkChangeEvent.radioType =
+                networkChangeEvent.connectionType == .cellular
+                ? radioProvider.currentRadioType
+                : nil
         }
     }
 

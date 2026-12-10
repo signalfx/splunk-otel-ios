@@ -20,7 +20,9 @@ import XCTest
 
 @testable import SplunkNetworkMonitor
 
-/// These provider tests verify callback ordering. Real carrier and CoreTelephony behavior still requires physical-device validation.
+/// These provider tests verify callback ordering.
+///
+/// Real carrier and CoreTelephony behavior still requires physical-device validation.
 final class NetworkMonitorDeterministicTests: XCTestCase {
 
     func testRadioAndPathUpdatesAreSerializedAcrossInitialReadRace() {
@@ -35,25 +37,11 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
             dateProvider: dateProvider.next
         )
         let observations = NetworkObservationRecorder()
-        let delivered = (1 ... 3).map { index in
-            expectation(description: "Network update \(index)")
-        }
-        let deliveryLock = NSLock()
-        var deliveryCount = 0
-        monitor.statusChangeHandler = { isConnected, connectionType, radioType in
-            observations.append(
-                NetworkObservation(
-                    isConnected: isConnected,
-                    connectionType: connectionType,
-                    radioType: radioType
-                )
-            )
-            deliveryLock.lock()
-            deliveryCount += 1
-            let expectation = deliveryCount <= delivered.count ? delivered[deliveryCount - 1] : nil
-            deliveryLock.unlock()
-            expectation?.fulfill()
-        }
+        let delivered = (1 ... 3)
+            .map { index in
+                expectation(description: "Network update \(index)")
+            }
+        monitor.statusChangeHandler = observations.callbackHandler(fulfilling: delivered)
 
         let pathStarted = expectation(description: "Path provider started")
         let radioStarted = expectation(description: "Radio provider started")
@@ -104,22 +92,7 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
             expectation(description: "Restart emits only a change after its new baseline")
         ]
         let observations = NetworkObservationRecorder()
-        let deliveryLock = NSLock()
-        var deliveryCount = 0
-        monitor.statusChangeHandler = { isConnected, connectionType, radioType in
-            observations.append(
-                NetworkObservation(
-                    isConnected: isConnected,
-                    connectionType: connectionType,
-                    radioType: radioType
-                )
-            )
-            deliveryLock.lock()
-            deliveryCount += 1
-            let expectation = deliveryCount <= delivered.count ? delivered[deliveryCount - 1] : nil
-            deliveryLock.unlock()
-            expectation?.fulfill()
-        }
+        monitor.statusChangeHandler = observations.callbackHandler(fulfilling: delivered)
 
         let firstStart = expectation(description: "First start")
         pathProvider.onStart = { firstStart.fulfill() }
@@ -168,22 +141,15 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
             dateProvider: dateProvider.next
         )
         let observations = NetworkObservationRecorder()
-        monitor.statusChangeHandler = { isConnected, connectionType, radioType in
-            observations.append(
-                NetworkObservation(
-                    isConnected: isConnected,
-                    connectionType: connectionType,
-                    radioType: radioType
-                )
-            )
-        }
+        monitor.statusChangeHandler = observations.callbackHandler()
 
         monitor.startDetection()
         pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
         monitor.waitForPendingEvents()
 
         DispatchQueue.concurrentPerform(iterations: 128) { index in
-            let update = index.isMultiple(of: 2)
+            let update =
+                index.isMultiple(of: 2)
                 ? NetworkPathUpdate(isConnected: true, connectionType: .wifi)
                 : NetworkPathUpdate(isConnected: true, connectionType: .cellular)
             pathProvider.emit(update)
@@ -198,229 +164,14 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
                 switch observation.connectionType {
                 case .wifi:
                     return observation.radioType == nil
+
                 case .cellular:
                     return observation.radioType == "LTE (4G)"
+
                 default:
                     return false
                 }
             }
         )
-    }
-}
-
-private struct NetworkObservation: Equatable {
-    let isConnected: Bool
-    let connectionType: ConnectionType
-    let radioType: String?
-}
-
-private final class NetworkObservationRecorder {
-    private let lock = NSLock()
-    private var storedValues: [NetworkObservation] = []
-
-    var values: [NetworkObservation] {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedValues
-    }
-
-    func append(_ observation: NetworkObservation) {
-        lock.lock()
-        storedValues.append(observation)
-        lock.unlock()
-    }
-}
-
-private final class IncrementingDateProvider {
-    private let lock = NSLock()
-    private var nextDate = Date(timeIntervalSinceReferenceDate: 1_000)
-
-    func next() -> Date {
-        lock.lock()
-        defer { lock.unlock() }
-        let date = nextDate
-        nextDate = nextDate.addingTimeInterval(0.01)
-        return date
-    }
-}
-
-private final class ControllablePathProvider: NetworkMonitorPathProviding {
-    private let lock = NSLock()
-    private var handlers: [(NetworkPathUpdate) -> Void] = []
-    private var storedStartCount = 0
-    private var startHandler: (() -> Void)?
-    private var stopHandler: (() -> Void)?
-    private var storedUpdateDuringStart: NetworkPathUpdate?
-
-    var updateDuringStart: NetworkPathUpdate? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return storedUpdateDuringStart
-        }
-        set {
-            lock.lock()
-            storedUpdateDuringStart = newValue
-            lock.unlock()
-        }
-    }
-
-    var onStart: (() -> Void)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return startHandler
-        }
-        set {
-            lock.lock()
-            startHandler = newValue
-            lock.unlock()
-        }
-    }
-
-    var onStop: (() -> Void)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return stopHandler
-        }
-        set {
-            lock.lock()
-            stopHandler = newValue
-            lock.unlock()
-        }
-    }
-
-    var startCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedStartCount
-    }
-
-    func start(on queue: DispatchQueue, updateHandler: @escaping (NetworkPathUpdate) -> Void) {
-        lock.lock()
-        handlers.append(updateHandler)
-        storedStartCount += 1
-        let updateDuringStart = storedUpdateDuringStart
-        storedUpdateDuringStart = nil
-        let callback = startHandler
-        startHandler = nil
-        lock.unlock()
-        if let updateDuringStart {
-            updateHandler(updateDuringStart)
-        }
-        callback?()
-    }
-
-    func stop() {
-        lock.lock()
-        let callback = stopHandler
-        stopHandler = nil
-        lock.unlock()
-        callback?()
-    }
-
-    func emit(_ update: NetworkPathUpdate) {
-        let callback = handler(at: startCount - 1)
-        callback(update)
-    }
-
-    func handler(at index: Int) -> (NetworkPathUpdate) -> Void {
-        lock.lock()
-        defer { lock.unlock() }
-        return handlers[index]
-    }
-}
-
-private final class ControllableRadioProvider: NetworkMonitorRadioProviding {
-    private let lock = NSLock()
-    private var storedCurrentRadioType: String?
-    private var changeHandler: (() -> Void)?
-    private var startHandler: (() -> Void)?
-
-    init(currentRadioType: String?) {
-        storedCurrentRadioType = currentRadioType
-    }
-
-    var onStart: (() -> Void)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return startHandler
-        }
-        set {
-            lock.lock()
-            startHandler = newValue
-            lock.unlock()
-        }
-    }
-
-    var currentRadioType: String? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return storedCurrentRadioType
-        }
-        set {
-            lock.lock()
-            storedCurrentRadioType = newValue
-            lock.unlock()
-        }
-    }
-
-    func start(onChange: @escaping () -> Void) {
-        lock.lock()
-        changeHandler = onChange
-        let callback = startHandler
-        startHandler = nil
-        lock.unlock()
-        callback?()
-    }
-
-    func stop() {
-        lock.lock()
-        changeHandler = nil
-        lock.unlock()
-    }
-
-    func notifyChange() {
-        lock.lock()
-        let callback = changeHandler
-        lock.unlock()
-        callback?()
-    }
-}
-
-private final class ControllableRadioChangeScheduler {
-    private let lock = NSLock()
-    private var pendingChanges: [() -> Void] = []
-    private var scheduleExpectation: XCTestExpectation?
-
-    func schedule(on queue: DispatchQueue, work: @escaping () -> Void) {
-        lock.lock()
-        pendingChanges.append(work)
-        let expectation = scheduleExpectation
-        scheduleExpectation = nil
-        lock.unlock()
-        expectation?.fulfill()
-    }
-
-    func waitForScheduledChange() {
-        lock.lock()
-        if !pendingChanges.isEmpty {
-            lock.unlock()
-            return
-        }
-        let expectation = XCTestExpectation(description: "Radio change scheduled")
-        scheduleExpectation = expectation
-        lock.unlock()
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 1), .completed)
-    }
-
-    func runNext() {
-        lock.lock()
-        let work = pendingChanges.removeFirst()
-        lock.unlock()
-        work()
     }
 }

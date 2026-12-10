@@ -34,6 +34,7 @@ protocol NetworkMonitorPathProviding: AnyObject {
 
 protocol NetworkMonitorRadioProviding: AnyObject {
     var currentRadioType: String? { get }
+
     func start(onChange: @escaping () -> Void)
     func stop()
 }
@@ -115,26 +116,37 @@ final class SystemNetworkMonitorRadioProvider: NetworkMonitorRadioProviding {
             switch technology {
             case CTRadioAccessTechnologyGPRS:
                 return "GPRS (2G)"
+
             case CTRadioAccessTechnologyEdge:
                 return "EDGE (2G)"
+
             case CTRadioAccessTechnologyWCDMA:
                 return "WCDMA (3G)"
+
             case CTRadioAccessTechnologyHSDPA:
                 return "HSDPA (3G)"
+
             case CTRadioAccessTechnologyHSUPA:
                 return "HSUPA (3G)"
+
             case CTRadioAccessTechnologyCDMA1x:
                 return "CDMA1x (2G)"
+
             case CTRadioAccessTechnologyCDMAEVDORev0:
                 return "CDMA EV-DO Rev. 0 (3G)"
+
             case CTRadioAccessTechnologyCDMAEVDORevA:
                 return "CDMA EV-DO Rev. A (3G)"
+
             case CTRadioAccessTechnologyCDMAEVDORevB:
                 return "CDMA EV-DO Rev. B (3G)"
+
             case CTRadioAccessTechnologyeHRPD:
                 return "eHRPD (3G)"
+
             case CTRadioAccessTechnologyLTE:
                 return "LTE (4G)"
+
             default:
                 return nil
             }
