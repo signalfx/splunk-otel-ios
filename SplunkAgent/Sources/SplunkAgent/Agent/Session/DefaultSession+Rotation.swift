@@ -37,11 +37,12 @@ extension DefaultSession {
                 return Rotation(closingSessionId: currentSession.id, isBackgroundTimeout: true, revision: nil)
             }
 
-            if isInBackgroundTooLong() {
+            let limits = sessionLimits
+            if isInBackgroundTooLong(timeout: limits.timeout) {
                 return Rotation(closingSessionId: currentSession.id, isBackgroundTimeout: true, revision: backgroundEntryRevision)
             }
 
-            if isSessionTooLong() {
+            if isSessionTooLong(limit: limits.maxLength) {
                 return Rotation(closingSessionId: currentSession.id, isBackgroundTimeout: false, revision: backgroundEntryRevision)
             }
 

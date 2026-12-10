@@ -124,13 +124,14 @@ extension DefaultSession {
             return nil
         }
 
-        let maximumEnd = currentSession.start + maxSessionLength
+        let limits = sessionLimits
+        let maximumEnd = currentSession.start + limits.maxLength
 
         guard let enterBackground else {
             return maximumEnd
         }
 
-        return min(maximumEnd, enterBackground + sessionTimeout)
+        return min(maximumEnd, enterBackground + limits.timeout)
     }
 
     /// Ends or rotates the session whose deadline passed, then schedules the next deadline.

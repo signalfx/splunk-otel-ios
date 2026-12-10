@@ -74,14 +74,52 @@ final class RemoteSessionLimitsTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        handler.configurationData = remoteData
+        handler.applyConfiguration(data: remoteData)
 
         XCTAssertEqual(handler.configuration.maxSessionLength, 111)
         XCTAssertEqual(posts.value, 1)
 
-        handler.configurationData = remoteData
+        handler.applyConfiguration(data: remoteData)
 
         XCTAssertEqual(posts.value, 1)
+    }
+
+
+    func testConcurrentPartialLimitUpdates() throws {
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)
+        let handler = try ConfigurationHandler(
+            for: ConfigurationTestBuilder.buildDefault(),
+            apiClient: FailingAPIClient(),
+            storage: storage
+        )
+        let encoder = JSONEncoder()
+        let timeout = try encoder.encode(Self.remoteConfiguration(sessionTimeout: 60, maxSessionLength: 0))
+        let maxLength = try encoder.encode(Self.remoteConfiguration(sessionTimeout: 0, maxSessionLength: 600))
+
+        let posts = LockedCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: ConfigurationHandler.sessionLimitsDidChangeNotification,
+            object: handler,
+            queue: nil
+        ) { notification in
+            // Read the configuration synchronously, as a notification consumer can do.
+            guard let handler = notification.object as? ConfigurationHandler else {
+                return
+            }
+
+            _ = handler.configuration
+            posts.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        DispatchQueue.concurrentPerform(iterations: 32) { index in
+            handler.applyConfiguration(data: index.isMultiple(of: 2) ? timeout : maxLength)
+        }
+
+        let configuration = handler.configuration
+        XCTAssertEqual(configuration.sessionTimeout, 60)
+        XCTAssertEqual(configuration.maxSessionLength, 600)
+        XCTAssertEqual(posts.value, 2)
     }
 
 

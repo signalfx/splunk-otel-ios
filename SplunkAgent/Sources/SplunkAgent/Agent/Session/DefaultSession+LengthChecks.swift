@@ -21,39 +21,35 @@ extension DefaultSession {
 
     // MARK: - Session limits
 
-    /// Session inactivity timeout (defined in seconds).
-    ///
-    /// Default value is 15 minutes.
-    var sessionTimeout: Double {
-        let unitTest = testSessionTimeout
-        let configuration = owner?.agentConfiguration.sessionTimeout
-        let defaultValue = ConfigurationDefaults.sessionTimeout
+    /// Limits in seconds, captured from one configuration value.
+    var sessionLimits: (timeout: TimeInterval, maxLength: TimeInterval) {
+        let configuration = owner?.agentConfiguration
 
-        return unitTest ?? configuration ?? defaultValue
+        return (
+            testSessionTimeout ?? configuration?.sessionTimeout ?? ConfigurationDefaults.sessionTimeout,
+            testMaxSessionLength ?? configuration?.maxSessionLength ?? ConfigurationDefaults.maxSessionLength
+        )
     }
 
-    /// The maximal length of one session (defined in seconds).
-    ///
-    /// Default value is 1 hour.
-    var maxSessionLength: Double {
-        let unitTest = testMaxSessionLength
-        let configuration = owner?.agentConfiguration.maxSessionLength
-        let defaultValue = ConfigurationDefaults.maxSessionLength
+    var sessionTimeout: TimeInterval {
+        sessionLimits.timeout
+    }
 
-        return unitTest ?? configuration ?? defaultValue
+    var maxSessionLength: TimeInterval {
+        sessionLimits.maxLength
     }
 
 
     // MARK: - Length checks
 
     /// Callers must hold the access queue.
-    func isSessionTooLong() -> Bool {
+    func isSessionTooLong(limit: TimeInterval) -> Bool {
         let sessionLength = Date().timeIntervalSince(currentSession.start)
-        return sessionLength > maxSessionLength
+        return sessionLength > limit
     }
 
     /// Callers must hold the access queue.
-    func isInBackgroundTooLong() -> Bool {
+    func isInBackgroundTooLong(timeout: TimeInterval) -> Bool {
         guard
             let enterBackground
         else {
@@ -61,6 +57,6 @@ extension DefaultSession {
         }
 
         let timeInBackground = Date().timeIntervalSince(enterBackground)
-        return timeInBackground > sessionTimeout
+        return timeInBackground > timeout
     }
 }
