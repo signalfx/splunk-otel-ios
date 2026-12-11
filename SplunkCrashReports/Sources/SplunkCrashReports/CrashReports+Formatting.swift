@@ -113,4 +113,28 @@ extension CrashReports {
             }
         }
     }
+
+    /// Updates the span name with report data.
+    ///
+    /// Only updates if the provided name is not empty.
+    func updateSpanName(_ name: String) {
+        guard !name.isEmpty else {
+            return
+        }
+
+        crashSpanName = name
+    }
+
+    /// AppState handler.
+    func appStateHandler(report: SPLKPLCrashReport) -> String {
+        var appState = CrashReportConstants.unknownValue
+        if let sharedState {
+            let timebasedAppState =
+                sharedState.applicationState(for: report.systemInfo.timestamp)
+                ?? CrashReportConstants.unknownValue
+
+            appState = timebasedAppState
+        }
+        return appState
+    }
 }
