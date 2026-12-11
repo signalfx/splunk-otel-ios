@@ -121,7 +121,9 @@ public class NetworkMonitor {
     /// Call this method after setting up your `statusChangeHandler` if you want to receive
     /// network change callbacks.
     public func startDetection() {
-        performOnQueue(startDetectionOnQueue)
+        queue.async { [self] in
+            startDetectionOnQueue()
+        }
     }
 
     private func startDetectionOnQueue() {
@@ -168,7 +170,7 @@ public class NetworkMonitor {
 
     /// Stops monitoring network connectivity changes.
     public func stopDetection() {
-        performOnQueue {
+        queue.async { [self] in
             guard isDetecting else {
                 return
             }

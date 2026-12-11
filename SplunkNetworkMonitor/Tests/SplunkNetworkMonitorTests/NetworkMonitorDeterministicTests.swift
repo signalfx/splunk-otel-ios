@@ -143,7 +143,10 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
         let observations = NetworkObservationRecorder()
         monitor.statusChangeHandler = observations.callbackHandler()
 
+        let started = expectation(description: "Path provider started")
+        pathProvider.onStart = { started.fulfill() }
         monitor.startDetection()
+        wait(for: [started], timeout: 1)
         pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
         monitor.waitForPendingEvents()
 
@@ -173,5 +176,44 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
                 }
             }
         )
+    }
+
+    func testStopDetectionDoesNotWaitForStatusCallbackQueue() {
+        let pathProvider = ControllablePathProvider()
+        let radioProvider = ControllableRadioProvider(currentRadioType: nil)
+        let dateProvider = IncrementingDateProvider()
+        let monitor = NetworkMonitor(
+            pathProvider: pathProvider,
+            radioProvider: radioProvider,
+            dateProvider: dateProvider.next
+        )
+        let pathStarted = expectation(description: "Path provider started")
+        let callbackEntered = expectation(description: "Status callback entered")
+        let stopReturned = expectation(description: "Stop call returned")
+        let callbackGate = DispatchSemaphore(value: 0)
+        let stopCallerQueue = DispatchQueue(label: "NetworkMonitorStopCaller")
+
+        pathProvider.onStart = { pathStarted.fulfill() }
+        monitor.statusChangeHandler = { _, _, _ in
+            callbackEntered.fulfill()
+            callbackGate.wait()
+        }
+        monitor.startDetection()
+        wait(for: [pathStarted], timeout: 1)
+
+        pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
+        monitor.waitForPendingEvents()
+        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
+        wait(for: [callbackEntered], timeout: 1)
+
+        stopCallerQueue.async {
+            monitor.stopDetection()
+            stopReturned.fulfill()
+        }
+        let stopResult = XCTWaiter.wait(for: [stopReturned], timeout: 1)
+
+        callbackGate.signal()
+        XCTAssertEqual(stopResult, .completed)
+        monitor.waitForPendingEvents()
     }
 }
