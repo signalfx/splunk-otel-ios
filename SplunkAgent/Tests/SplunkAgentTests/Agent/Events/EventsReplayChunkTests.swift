@@ -331,12 +331,15 @@ final class EventsReplayChunkTests: XCTestCase {
         // Building the event manager registers its tracer provider globally
         restoreOpenTelemetryGlobalsAtTeardown()
 
-        let sessionsModel = SessionsModel(
-            storage: storage,
-            notificationCenter: NotificationCenter(),
-            protectedDataState: protectedDataState
+        let sessionsModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter(), protectedDataState: protectedDataState)
+
+        // As at a launch with the default `allowBackgroundSessionCreation` (`true`): activation creates the session
+        let session = DefaultSession(
+            sessionsModel: sessionsModel,
+            allowBackgroundSessionCreation: true,
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
         )
-        let session = DefaultSession(sessionsModel: sessionsModel)
         let configuration = try ConfigurationTestBuilder.buildDefault()
         let agent = try AgentTestBuilder.build(with: configuration, session: session)
         stopAtTeardown(agent)

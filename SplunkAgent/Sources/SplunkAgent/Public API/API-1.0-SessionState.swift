@@ -16,6 +16,16 @@ limitations under the License.
 */
 
 /// A state object that reflects the current session's state.
+///
+/// The agent can have no session, for example before installation or when it is sampled out. Then
+/// ``SessionState/id``, ``SessionState/start`` and ``SessionState/lastActivity`` are `nil`. Check a
+/// value before you use it:
+///
+/// ```swift
+/// if let sessionId = SplunkRum.shared.session.state.id {
+///     print("Current session: \(sessionId)")
+/// }
+/// ```
 public final class SessionState {
 
     // MARK: - Internal
@@ -36,21 +46,32 @@ extension SessionState {
 
     /// Identification of recorded session.
     ///
-    /// When the agent is initialized, there is always some session ID.
-    public var id: String {
+    /// Returns `nil` while the agent has no current session.
+    public var id: String? {
         owner.currentSession.currentSessionId
     }
 
     /// Session start timestamp in Unix milliseconds.
-    public var start: Int64 {
-        Int64(owner.currentSession.currentSessionStart.timeIntervalSince1970 * 1_000)
+    ///
+    /// Returns `nil` while the agent has no current session.
+    public var start: Int64? {
+        guard let start = owner.currentSession.currentSessionStart else {
+            return nil
+        }
+
+        return Int64(start.timeIntervalSince1970 * 1_000)
     }
 
     /// Last recorded session activity timestamp in Unix milliseconds.
     ///
-    /// Falls back to ``start`` if no activity has been tracked yet.
-    public var lastActivity: Int64 {
-        Int64(owner.currentSession.currentSessionLastActivity.timeIntervalSince1970 * 1_000)
+    /// Falls back to ``start`` if no activity has been tracked yet in this session.
+    /// Returns `nil` while the agent has no current session.
+    public var lastActivity: Int64? {
+        guard let lastActivity = owner.currentSession.currentSessionLastActivity else {
+            return nil
+        }
+
+        return Int64(lastActivity.timeIntervalSince1970 * 1_000)
     }
 
     /// Value of the currently used session sampling rate.

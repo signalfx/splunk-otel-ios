@@ -103,8 +103,11 @@ limitations under the License.
         func testInstalledAgentPushesRotatedSession() throws {
             restoreOpenTelemetryGlobalsAtTeardown()
 
+            // The session sees an active app, so the agent's activation creates it at once
             let session = DefaultSession(
-                sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
+                sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)),
+                applicationActivity: { .active },
+                scheduleDeadline: { _, _ in nil }
             )
             let agent = try AgentTestBuilder.build(with: ConfigurationTestBuilder.buildDefault(), session: session)
             stopAtTeardown(agent)
@@ -117,12 +120,12 @@ limitations under the License.
 
             let webView = MockWKWebView()
             agent.webViewNativeBridge.integrateWithBrowserRum(webView)
-            let firstSessionId = session.currentSessionId
+            let firstSessionId = try XCTUnwrap(session.currentSessionId)
             let evaluatedBefore = webView.evaluatedJavaScripts.count
 
             session.rotateSession()
 
-            let secondSessionId = session.currentSessionId
+            let secondSessionId = try XCTUnwrap(session.currentSessionId)
             XCTAssertNotEqual(secondSessionId, firstSessionId)
             XCTAssertGreaterThan(webView.evaluatedJavaScripts.count, evaluatedBefore)
             XCTAssertTrue(webView.evaluatedJavaScripts.last?.contains("'\(secondSessionId)'") ?? false)

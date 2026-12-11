@@ -30,7 +30,7 @@ class AgentDataSource: ObservableObject {
     var agentAppVersion: String = SplunkRum.shared.state.appVersion
 
     @Published
-    var sessionId: String = SplunkRum.shared.session.state.id
+    var sessionId: String = SplunkRum.shared.session.state.id ?? ""
 
     @Published
     private var userTrackingMode = SplunkRum.shared.user.state.trackingMode
@@ -54,10 +54,9 @@ class AgentDataSource: ObservableObject {
         // Observe session reset notifications
         sessionPublisher
             .sink { [weak self] output in
-                if let currentSessionId = output.object as? String {
-                    withAnimation {
-                        self?.sessionId = currentSessionId
-                    }
+                // A `nil` object means that the session ended without a replacement.
+                withAnimation {
+                    self?.sessionId = output.object as? String ?? ""
                 }
             }
             .store(in: &cancellables)
@@ -66,7 +65,7 @@ class AgentDataSource: ObservableObject {
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async {
                 self?.rumEnabled = (SplunkRum.shared.state.status == .running)
-                self?.sessionId = SplunkRum.shared.session.state.id
+                self?.sessionId = SplunkRum.shared.session.state.id ?? ""
                 self?.userTrackingMode = SplunkRum.shared.user.state.trackingMode
             }
         }

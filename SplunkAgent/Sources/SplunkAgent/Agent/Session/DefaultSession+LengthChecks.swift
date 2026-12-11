@@ -38,25 +38,4 @@ extension DefaultSession {
     var maxSessionLength: TimeInterval {
         sessionLimits.maxLength
     }
-
-
-    // MARK: - Length checks
-
-    /// Callers must hold the access queue.
-    func isSessionTooLong(limit: TimeInterval) -> Bool {
-        let sessionLength = Date().timeIntervalSince(currentSession.start)
-        return sessionLength > limit
-    }
-
-    /// Callers must hold the access queue.
-    func isInBackgroundTooLong(timeout: TimeInterval) -> Bool {
-        guard
-            let enterBackground
-        else {
-            return false
-        }
-
-        let timeInBackground = Date().timeIntervalSince(enterBackground)
-        return timeInBackground > timeout
-    }
 }
