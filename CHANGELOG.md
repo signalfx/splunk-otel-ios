@@ -7,11 +7,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+* `Session.previousSessionIdUserInfoKey`, the `userInfo` key for the previous session ID in `Session.sessionDidResetNotification`. #775
+
 ### Changed
 
 * Calling `integrateWithBrowserRum(_:)` again on an instrumented web view now gives the open page the current session. The SDK does not change the web view's user scripts. DEMRUM-6858
 * The SDK now registers the bridge's script message handler (`SplunkRumNativeUpdate`) once per content controller. If the app removes that handler after calling `integrateWithBrowserRum(_:)`, a later call no longer adds it back, and the page cannot ask the app for the session. DEMRUM-6858
 * When the agent's session changes, it pushes the new session ID into the bridge in the main frame of every instrumented web view, so the bridge reports the new ID at once. Before, the bridge kept the previous ID until it next asked the app. DEMRUM-6858
+* Spans whose `session.id` is missing, or is not 32 lowercase hexadecimal characters, are dropped before they are stored (breaking change). A dropped span does not release a held `session.start`. Custom events and errors are sent as spans, so this applies to them too. With debug logging on, the agent logs how many spans each export batch dropped. DEMRUM-6856
+* The session check runs before the `spanInterceptor`, so the interceptor no longer sees spans that will be dropped. DEMRUM-6856
+* A span is dropped if the `spanInterceptor` changes or removes its `session.id`, or adds, changes or removes its `session.previous_id`; with debug logging on, the agent logs how many spans each export batch dropped for this. Such a span releases no held `session.start`. A global attribute named `session.id` or `session.previous_id` is ignored on every span, so it cannot give a span a session when the agent has none (breaking change). DEMRUM-7201
+* A custom event or error takes the session that is current when it is published, not the session found for its timestamp. After the device clock is set back, it is no longer attributed to an ended session. Session Replay data and crash reports still use the session found for their timestamp. DEMRUM-7201
+* `session.id` and `session.previous_id` are set only by the agent on custom events, errors, workflow spans and screen spans. A value passed in the attributes of `trackCustomEvent`, `trackError`, `trackException` or `track(screen:attributes:)`, returned in the attributes of a `NavigationEventProcessor` event, or set on the span that `trackWorkflow` returns, is ignored. The span that `trackWorkflow` returns is no longer an OpenTelemetry SDK span type: casting it with `as?` to one such as `ReadableSpan` returns `nil`, and `as!` crashes (breaking change). DEMRUM-7201
+* `Session.sessionDidResetNotification` is now also posted for the first session of each process, once `SplunkRum.install` has set `SplunkRum.shared`, and always on the main thread (breaking change). Previously, it was posted only when a session rotated, on the rotating thread. #775
+* After a rotation at the maximum session length, the did-reset notification's `userInfo` carries the previous session ID; other did-reset notifications have no `userInfo`. #775
 
 ### Fixed
 
@@ -19,8 +30,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Fixed missing URLSession network spans when AppDynamics starts before Splunk and wraps the SDK's probe task.
 * A page in an instrumented web view now asks the app for the current session as soon as it loads, and again when it returns from the back-forward cache. Before, a page that loaded after a session change used the session of the first `integrateWithBrowserRum(_:)` call for up to 5 seconds. DEMRUM-6858
 * Calling `integrateWithBrowserRum(_:)` again on the same web view no longer removes and re-adds the bridge's message handler, so a session request from the page can no longer fail during the call. DEMRUM-6858
+* A session created during a background launch now ends after the background timeout (15 minutes by default). Previously, it could continue into a foreground visit hours later. #773
 * Disabled Session Replay wireframe playback when the agent detects React Native or Flutter. DEMRUM-5171
 * Previously, a race could make the slow frame detector miss app lifecycle notifications and report stale frames as frozen renders after the app returned from the background. (#777)
+* A launch that cannot read the stored sessions, for example before the first unlock after a restart, no longer writes over them. #778
+* Session Replay data that starts in a new session's first millisecond is now sent under that session. Previously, it could go to the previous session or to none. #778
+* Session rotation at the maximum session length (4 hours by default) and expiry after the background timeout (15 minutes by default) now work when the agent is installed off the main thread, including in React Native. #782
 
 ## [2.6.0] - 2026-11-19
 

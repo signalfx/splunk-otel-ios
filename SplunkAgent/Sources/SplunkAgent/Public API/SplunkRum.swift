@@ -97,7 +97,7 @@ public class SplunkRum: ObservableObject {
     /// An object that holds preferred settings for the agent, an ``AgentPreferences`` instance.
     public private(set) lazy var preferences = AgentPreferences(for: self)
 
-    /// An object that contains global attributes (a ``MutableAttributes`` instance) added to all signals.
+    /// Global attributes (a ``MutableAttributes`` instance) added to all signals; `session.id` and `session.previous_id` in them are ignored.
     public private(set) lazy var globalAttributes: MutableAttributes = agentConfiguration.globalAttributes
 
     /// An object that reflects the current state and settings used for the recording (a ``RuntimeState`` instance).
@@ -201,6 +201,17 @@ public class SplunkRum: ObservableObject {
 
         shared = agent
 
+        // The first session is announced only now, so an observer can read the installed agent
+        // from `SplunkRum.shared`. On the main thread it is announced before `install` returns.
+        (agent.currentSession as? DefaultSession)?.releaseInitialSessionNotification()
+
+        // Only after that announcement can a lifecycle change or the refresh job rotate the session
+        (agent.currentSession as? DefaultSession)?.startRefreshing()
+
+        // A launch into the background starts the session's background timeout. The state is read only
+        // now, so a lifecycle notification that it leads to finds the installed agent.
+        (agent.currentSession as? DefaultSession)?.startTimeoutIfInstalledInBackground()
+
         return agent
     }
 
@@ -283,7 +294,8 @@ public class SplunkRum: ObservableObject {
         eventManager = try DefaultEventManager(with: configuration, agent: self)
         initializeEvents["event_manager_initialized"] = Date()
 
-        // The initial session holds its start event until the session produces telemetry
+        // The initial session holds its start event until the session produces telemetry,
+        // and its did-reset notification until `install` has set `SplunkRum.shared`
         (currentSession as? DefaultSession)?.scheduleSessionStart()
 
         // Store module configurations for later use in module customization

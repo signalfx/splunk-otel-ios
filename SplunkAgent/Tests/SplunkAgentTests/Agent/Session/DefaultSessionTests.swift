@@ -83,6 +83,7 @@ final class DefaultSessionTests: XCTestCase {
         let defaultSession = try DefaultSessionTestBuilder.build(named: testName)
         defaultSession.testMaxSessionLength = maxSessionLength
         defaultSession.testSessionTimeout = sessionTimeout
+        defaultSession.sessionLimitsDidChange()
 
         // We need to create a full agent as our session runner for this test
         let agent = try AgentTestBuilder.build(with: configuration, session: defaultSession)
@@ -94,22 +95,27 @@ final class DefaultSessionTests: XCTestCase {
         let resumedSessionItem = defaultSession.currentSessionItem
         let resumedSessionId = resumedSessionItem.id
 
-        var lastSessionItem = resumedSessionItem
-        var lastSessionId = lastSessionItem.id
-
         // Retrieved session ID should be the resumed ID
         var retrievedSessionId = defaultSession.sessionId(for: Date())
         XCTAssertEqual(retrievedSessionId, resumedSessionId)
 
-        simulateMainThreadWait(duration: 6)
+        // The refresh timer runs on this thread and rotates the session some time after the maximum session
+        // length. Wait for the rotation itself, as a fixed wait fails when this thread stalls for a few
+        // seconds during the rotation (while it writes the sessions, for instance).
+        let hasRotated = waitOnMainThread {
+            defaultSession.currentSessionId != resumedSessionId
+        }
+        XCTAssertTrue(hasRotated, "The session was not rotated.")
+
+        // The second session is the last one this test looks at, so no third session may follow it
+        defaultSession.cancelDeadline()
 
         // After exceeding the maximum session length, we should get a new ID
-        lastSessionItem = defaultSession.currentSessionItem
-        lastSessionId = lastSessionItem.id
+        let lastSessionItem = defaultSession.currentSessionItem
+        let lastSessionId = lastSessionItem.id
 
-        retrievedSessionId = defaultSession.sessionId(for: Date())
         XCTAssertNotEqual(lastSessionId, resumedSessionId)
-        XCTAssertEqual(retrievedSessionId, lastSessionId)
+        XCTAssertEqual(defaultSession.sessionId(for: lastSessionItem.start + 0.5), lastSessionId)
 
         // If we have no session in that period we should get `nil`
         let oneWeekInterval: TimeInterval = 7 * 24 * 60 * 60
@@ -147,10 +153,61 @@ final class DefaultSessionTests: XCTestCase {
         XCTAssertEqual(retrievedSessionId, lastSessionId)
 
         // Test session right after the second session's end
-        let tolerance = defaultSession.sessionRefreshInterval + (defaultSession.refreshJob?.tolerance ?? 0.0)
+        let tolerance = DefaultSession.deadlineTolerance
         timestamp = lastSessionItem.start + maxSessionLength + tolerance + threshold
         retrievedSessionId = defaultSession.sessionId(for: timestamp)
         XCTAssertNil(retrievedSessionId)
+    }
+
+    /// Historical lookup allows for rotation delay even before the deadline is scheduled.
+    func testSessionLookupBeforeRefreshingAllowsForTolerance() throws {
+        let session = try DefaultSessionTestBuilder.build(named: "lookupBeforeRefreshingTest", startsRefreshing: false)
+        let maxSessionLength = 5.0
+        session.testMaxSessionLength = maxSessionLength
+        let start = session.currentSessionStart
+        let limit = maxSessionLength + DefaultSession.deadlineTolerance
+
+        XCTAssertNil(session.deadlineCall)
+        XCTAssertEqual(session.sessionId(for: start + limit - 0.05), session.currentSessionId)
+        XCTAssertNil(session.sessionId(for: start + limit + 0.05))
+
+        session.startRefreshing()
+        XCTAssertNotNil(session.deadlineCall)
+    }
+
+    /// A date that is not a finite time, or is far outside any session, belongs to no session.
+    func testSessionIdForNonfiniteOrOutOfRangeDateIsNil() throws {
+        let defaultSession = try DefaultSessionTestBuilder.build(named: "nonfiniteDateLookupTest")
+        let dates = [
+            Date(timeIntervalSince1970: .infinity),
+            Date(timeIntervalSince1970: -.infinity),
+            Date(timeIntervalSince1970: .nan),
+            Date(timeIntervalSince1970: 1e16),
+            Date(timeIntervalSince1970: -1e16)
+        ]
+
+        for date in dates {
+            XCTAssertNil(defaultSession.sessionId(for: date), "Seconds since 1970: \(date.timeIntervalSince1970)")
+        }
+    }
+
+    /// A time in the same millisecond as a session's start, but before it, belongs to the previous session.
+    func testSessionIdKeepsFullPrecisionAtSessionStart() throws {
+        let startMs = ((Date().timeIntervalSince1970 - 60) * 1_000).rounded(.down)
+        let previous = SessionItem(
+            id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            start: Date(timeIntervalSince1970: (startMs - 60_000) / 1_000),
+            closed: true
+        )
+        let next = SessionItem(
+            id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            start: Date(timeIntervalSince1970: (startMs + 0.6) / 1_000),
+            closed: true
+        )
+        let defaultSession = try DefaultSessionTestBuilder.build(named: "fullPrecisionLookupTest", storedSessions: [previous, next])
+
+        XCTAssertEqual(defaultSession.sessionId(for: Date(timeIntervalSince1970: (startMs + 0.3) / 1_000)), previous.id)
+        XCTAssertEqual(defaultSession.sessionId(for: Date(timeIntervalSince1970: (startMs + 0.9) / 1_000)), next.id)
     }
 
     /// Test whether next application launch creates a new session.
@@ -269,7 +326,7 @@ final class DefaultSessionTests: XCTestCase {
 
             /* Going into the background for *allowed* time */
             let resumedSessionId = defaultSession.currentSessionId
-            try await simulateBackgroundStay(for: defaultSession, duration: 3)
+            try await simulateBackgroundStay(duration: 3)
             simulateMainThreadWait(duration: 2)
 
             // The current session should be the same
@@ -286,7 +343,7 @@ final class DefaultSessionTests: XCTestCase {
 
 
             /* Going into the background for *too long* time */
-            try await simulateBackgroundStay(for: defaultSession, duration: 30)
+            try await simulateBackgroundStay(duration: 31)
 
             // The current session should *not* be the same immediately
             XCTAssertNotEqual(lastSessionId, defaultSession.currentSessionId)

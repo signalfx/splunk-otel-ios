@@ -24,7 +24,9 @@ final class ConfigurationHandler: AgentConfigurationHandler, ObservableObject {
 
     // MARK: - Internal properties
 
-    private(set) var configuration: any AgentConfigurationProtocol
+    var configuration: any AgentConfigurationProtocol {
+        configurationLock.withLock { storedConfiguration }
+    }
 
     let apiClient: AgentAPIClient
     let storage: KeyValueStorage
@@ -38,23 +40,27 @@ final class ConfigurationHandler: AgentConfigurationHandler, ObservableObject {
     // MARK: - Public properties
 
     var configurationData: Data? {
-        didSet {
-            setupConfiguration(data: configurationData)
-        }
+        configurationLock.withLock { storedConfigurationData }
     }
+
+
+    // MARK: - Private properties
+
+    private let configurationLock = NSLock()
+    private let storageQueue = DispatchQueue(label: "com.splunk.rum.remote-configuration-storage")
+    private var storedConfiguration: any AgentConfigurationProtocol
+    private var storedConfigurationData: Data?
 
 
     // MARK: - Initialization
 
     init(for configuration: any AgentConfigurationProtocol, apiClient: AgentAPIClient, storage: KeyValueStorage = UserDefaultsStorage()) {
-        self.configuration = configuration
+        storedConfiguration = configuration
         self.apiClient = apiClient
         self.storage = storage
 
+        applyConfiguration(data: loadStoredConfiguration())
         setupObservers()
-
-        configurationData = loadStoredConfiguration()
-        setupConfiguration(data: configurationData)
         loadRemoteConfiguration()
     }
 
@@ -83,23 +89,54 @@ final class ConfigurationHandler: AgentConfigurationHandler, ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func setupConfiguration(data: Data?) {
-        guard let data, !data.isEmpty else {
-            logger.log(level: .info) {
-                "Missing configuration data, aborting setting up configuration."
-            }
 
-            return
-        }
+    // MARK: - Applying configuration
 
+    /// Applies a configuration payload and announces a change to the effective session limits.
+    ///
+    /// Concurrent fetches compare and merge against the latest committed limits. Observers can read
+    /// the configuration in response to a notification.
+    func applyConfiguration(data: Data?, persist: Bool = false) {
+        let remoteConfiguration: RemoteConfiguration?
         do {
-            let remoteConfiguration = try RemoteConfiguration.decode(data)
-            configuration.mergeRemote(remoteConfiguration)
+            remoteConfiguration = try data.flatMap { $0.isEmpty ? nil : try RemoteConfiguration.decode($0) }
         }
         catch {
+            remoteConfiguration = nil
             logger.log(level: .info) {
                 "Failed to decode remote configuration data with an error: \(error)."
             }
         }
+
+        let limitsChanged = configurationLock.withLock {
+            storedConfigurationData = data
+            let previousLimits = (storedConfiguration.sessionTimeout, storedConfiguration.maxSessionLength)
+            storedConfiguration.mergeRemote(remoteConfiguration)
+
+            // Enqueue in commit order. Storage can invoke UserDefaults observers.
+            if persist, let data {
+                storageQueue.async { self.storeConfiguration(data) }
+            }
+
+            return (storedConfiguration.sessionTimeout, storedConfiguration.maxSessionLength) != previousLimits
+        }
+
+        if limitsChanged {
+            NotificationCenter.default.post(name: Self.sessionLimitsDidChangeNotification, object: self)
+        }
     }
+}
+
+
+extension ConfigurationHandler {
+
+    // MARK: - Notifications
+
+    /// Posted after a remote configuration changes the session timeout or the maximum session length.
+    ///
+    /// It can be posted on any thread. The `object` of the notification is the handler. There is no
+    /// `userInfo` dictionary.
+    static let sessionLimitsDidChangeNotification = Notification.Name(
+        PackageIdentifier.default(named: "session-limits-did-change")
+    )
 }

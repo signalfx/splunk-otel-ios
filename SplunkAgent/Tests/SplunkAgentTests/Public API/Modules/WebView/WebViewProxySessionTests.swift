@@ -55,6 +55,28 @@ limitations under the License.
             withExtendedLifetime(proxy) {}
         }
 
+        /// Unlike the Session Replay proxy, the proxy does not look at the payload: a rotation that names the
+        /// previous session pushes too, as does a new session with no previous session (the test above).
+        func testLinkedRotationPushesNewSession() {
+            let sharedState = MockAgentSharedState(sessionId: Self.firstSessionId)
+            let notificationCenter = NotificationCenter()
+            let proxy = WebView(module: WebViewInstrumentation(), sharedState: sharedState, notificationCenter: notificationCenter)
+            let webView = MockWKWebView()
+            proxy.integrateWithBrowserRum(webView)
+            let evaluatedBefore = webView.evaluatedJavaScripts.count
+
+            sharedState.updateSessionId(Self.secondSessionId)
+            notificationCenter.post(
+                name: Session.sessionDidResetNotification,
+                object: Self.secondSessionId,
+                userInfo: [Session.previousSessionIdUserInfoKey: Self.firstSessionId]
+            )
+
+            XCTAssertEqual(webView.evaluatedJavaScripts.count, evaluatedBefore + 1)
+            XCTAssertTrue(webView.evaluatedJavaScripts.last?.contains("'\(Self.secondSessionId)'") ?? false)
+            withExtendedLifetime(proxy) {}
+        }
+
         func testReleasedProxyStopsForwarding() {
             let sharedState = MockAgentSharedState(sessionId: Self.firstSessionId)
             let notificationCenter = NotificationCenter()

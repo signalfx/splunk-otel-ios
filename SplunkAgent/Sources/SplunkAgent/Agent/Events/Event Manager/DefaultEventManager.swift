@@ -179,9 +179,17 @@ class DefaultEventManager: AgentEventManager {
         }
     }
 
+    /// Sends a Session Replay data chunk under the session that covers its start.
+    ///
+    /// The start is looked up at the chunk's millisecond precision, see ``sessionId(forReplayChunkStartingAt:)``.
+    /// The completion tells the module what to do with the chunk. `true` lets it delete the chunk: the processor
+    /// accepted it. `false` keeps it, and the module publishes it again at the next run. A chunk that no session
+    /// covers is not sent and is kept (see ``dropUserActivity(ofUncoveredChunk:)``); its completion is called
+    /// synchronously, inside the module's publish call.
     private func publishSessionReplay(data: Data, metadata: Metadata, completion: @escaping (Bool) -> Void) {
-        guard let sessionId = agent.session.sessionId(for: metadata.timestamp)
+        guard let sessionId = sessionId(forReplayChunkStartingAt: metadata.startUnixMs)
         else {
+            dropUserActivity(ofUncoveredChunk: metadata)
             completion(false)
 
             return
@@ -240,6 +248,21 @@ class DefaultEventManager: AgentEventManager {
         }
     }
 
+    /// Drops the user activity of a Session Replay data chunk whose start no session covers.
+    ///
+    /// A session starts when it is created, so no session of this run can cover the chunk later, and the module
+    /// offers a kept chunk again only in a later run, whose collector does not hold this activity. The activity
+    /// strictly inside the chunk's bounds can be sent only with this chunk, so it would only wait in the collector
+    /// until the buffer cap drops it. Activity on a bound stays for the neighboring chunk, which shares that
+    /// millisecond.
+    private func dropUserActivity(ofUncoveredChunk metadata: Metadata) {
+        userActivityCollector.discardTimestamps(after: metadata.startUnixMs, before: metadata.endUnixMs)
+
+        logger.log(level: .debug, isPrivate: false) {
+            "No session covers this Session Replay chunk, so the agent does not send it, and the module keeps it."
+        }
+    }
+
     #if canImport(SplunkCrashReports)
         private func publishCrashReports(data: String, metadata: CrashReportsMetadata, completion: @escaping (Bool) -> Void) {
             let sessionId = agent.session.sessionId(for: metadata.timestamp)
@@ -254,7 +277,10 @@ class DefaultEventManager: AgentEventManager {
     #endif
 
     private func publishCustomTracking(data: CustomTrackingData, metadata: CustomTrackingMetadata, completion: @escaping (Bool) -> Void) {
-        let sessionId = agent.session.sessionId(for: metadata.timestamp)
+        // A custom event or error takes the session that is current when it is published, not the one found
+        // for its timestamp. A device clock set back into an ended session would otherwise leave the event in
+        // that session or with none. Session Replay chunks and crash reports keep the timestamp lookup.
+        let sessionId = agent.currentSession.currentSessionId
         let event = CustomTrackingDataEvent(metadata: metadata, data: data, sessionId: sessionId)
 
         logEventProcessor.sendEvent(
@@ -306,6 +332,24 @@ class DefaultEventManager: AgentEventManager {
 // MARK: - Session Replay Utils
 
 extension DefaultEventManager {
+
+    /// The session that covers a Session Replay chunk's start, at the chunk's millisecond precision.
+    ///
+    /// The module gives a chunk's start in whole milliseconds, cut down from the real start, so the real start
+    /// can be anywhere in that millisecond. A session covers the chunk when it covers part of that millisecond:
+    /// the newest session that started by the end of the millisecond and is still open then, or else the
+    /// session that is open at its beginning and whose window ends inside it. Other callers of the lookup keep
+    /// full precision. Nothing here converts to an integer, so no start value can trap.
+    ///
+    /// - Parameter startUnixMs: The chunk's start, in whole milliseconds since 1970.
+    ///
+    /// - Returns: The covering session's identifier, or `nil` when no session covers the millisecond.
+    private func sessionId(forReplayChunkStartingAt startUnixMs: Int) -> String? {
+        let millisecondStart = Date(timeIntervalSince1970: Double(startUnixMs) / 1_000)
+        let millisecondEnd = Date(timeIntervalSince1970: (Double(startUnixMs) + 1) / 1_000)
+
+        return agent.session.sessionId(for: millisecondEnd) ?? agent.session.sessionId(for: millisecondStart)
+    }
 
     func prepareSessionReplayIndex(sessionId: String, timestamp: Date) async -> Int? {
         do {
