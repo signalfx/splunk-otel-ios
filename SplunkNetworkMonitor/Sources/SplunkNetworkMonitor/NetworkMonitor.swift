@@ -231,11 +231,10 @@ public class NetworkMonitor {
     }
 
     private func handleRadioChange(generation: Int) {
-        guard isDetecting, detectionGeneration == generation else {
+        guard isDetecting, detectionGeneration == generation, !isInitialEvent else {
             return
         }
 
-        isInitialEvent = false
         networkChangeEvent.timestamp = dateProvider()
         networkChangeEvent.radioType = radioProvider.currentRadioType
         sendNetworkChangeSpan()

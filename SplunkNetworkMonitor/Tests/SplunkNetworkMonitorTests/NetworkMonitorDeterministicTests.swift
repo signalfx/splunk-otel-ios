@@ -80,29 +80,34 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
 
     func testRepeatedStartStopIgnoresStaleCallbacks() {
         let pathProvider = ControllablePathProvider()
-        let radioProvider = ControllableRadioProvider(currentRadioType: nil)
+        let radioProvider = ControllableRadioProvider(currentRadioType: "LTE (4G)")
+        let scheduler = ControllableRadioChangeScheduler()
         let dateProvider = IncrementingDateProvider()
         let monitor = NetworkMonitor(
             pathProvider: pathProvider,
             radioProvider: radioProvider,
+            scheduleRadioChange: scheduler.schedule,
             dateProvider: dateProvider.next
         )
-        let delivered = [
-            expectation(description: "First detection emits its path change"),
-            expectation(description: "Restart emits only a change after its new baseline")
-        ]
         let observations = NetworkObservationRecorder()
-        monitor.statusChangeHandler = observations.callbackHandler(fulfilling: delivered)
+        monitor.statusChangeHandler = observations.callbackHandler()
 
         let firstStart = expectation(description: "First start")
+        let firstRadioStart = expectation(description: "First radio provider start")
         pathProvider.onStart = { firstStart.fulfill() }
+        radioProvider.onStart = { firstRadioStart.fulfill() }
         monitor.startDetection()
         monitor.startDetection()
-        wait(for: [firstStart], timeout: 1)
+        wait(for: [firstStart, firstRadioStart], timeout: 1)
 
-        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
         pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
-        wait(for: [delivered[0]], timeout: 2)
+        monitor.waitForPendingEvents()
+        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
+        monitor.waitForPendingEvents()
+        XCTAssertEqual(
+            observations.values,
+            [NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)")]
+        )
 
         let stopped = expectation(description: "Detection stopped")
         pathProvider.onStop = { stopped.fulfill() }
@@ -112,20 +117,37 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
 
         let staleCallback = pathProvider.handler(at: 0)
         let secondStart = expectation(description: "Restart creates one new provider session")
+        let secondRadioStart = expectation(description: "Restart reattaches the radio provider")
         pathProvider.onStart = { secondStart.fulfill() }
+        radioProvider.onStart = { secondRadioStart.fulfill() }
         monitor.startDetection()
-        wait(for: [secondStart], timeout: 1)
+        wait(for: [secondStart, secondRadioStart], timeout: 1)
 
         staleCallback(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
-        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
-        pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
+        radioProvider.currentRadioType = "NR (5G Standalone)"
+        radioProvider.notifyChange()
+        scheduler.waitForScheduledChange()
+        scheduler.runNext()
+        monitor.waitForPendingEvents()
+        XCTAssertEqual(
+            observations.values,
+            [NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)")]
+        )
 
-        wait(for: [delivered[1]], timeout: 2)
+        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
+        monitor.waitForPendingEvents()
+        XCTAssertEqual(
+            observations.values,
+            [NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)")]
+        )
+
+        pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
+        monitor.waitForPendingEvents()
         XCTAssertEqual(pathProvider.startCount, 2)
         XCTAssertEqual(
             observations.values,
             [
-                NetworkObservation(isConnected: true, connectionType: .wifi, radioType: nil),
+                NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)"),
                 NetworkObservation(isConnected: false, connectionType: .unavailable, radioType: nil)
             ]
         )
