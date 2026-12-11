@@ -297,6 +297,7 @@ public class SplunkRum: ObservableObject {
         // The initial session holds its start event until the session produces telemetry,
         // and its did-reset notification until `install` has set `SplunkRum.shared`
         (currentSession as? DefaultSession)?.scheduleSessionStart()
+        (currentSession as? DefaultSession)?.logStoredSessionsReadFailure()
 
         // Store module configurations for later use in module customization
         self.moduleConfigurations = moduleConfigurations

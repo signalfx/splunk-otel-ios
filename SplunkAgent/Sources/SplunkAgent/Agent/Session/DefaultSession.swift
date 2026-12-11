@@ -221,8 +221,15 @@ class DefaultSession: AgentSession {
         let queueName = PackageIdentifier.default(named: "sessionAccess")
         accessQueue = DispatchQueue(label: queueName)
 
+        if let previousSessionId = sessionsModel.prepareForSessionStartup(at: Date()) {
+            logger.log(level: .info) {
+                "Previous session (id \(previousSessionId)) has been closed."
+            }
+        }
+
         // Initiates session resuming process
         _ = currentSessionId
+        saveSessions()
 
         // Starts observing for application lifecycle, so a background entry during installation is not missed
         hookToAppLifecycle()
@@ -236,74 +243,19 @@ class DefaultSession: AgentSession {
     }
 
 
-    // MARK: - Sessions identification
-
-    func sessionId(for timestamp: Date) -> String? {
-        accessQueue.sync {
-            session(for: timestamp)?.id
-        }
-    }
-
-    private func session(for timestamp: Date) -> SessionItem? {
-        // The individual records should follow each other by time,
-        // but we won't rely on that for this case.
-        let sorted = sessionsModel.sessions
-            .sorted { first, second in
-                first.start > second.start
-            }
-
-        // Corresponding session candidate
-        let session = sorted.first { item in
-            item.start < timestamp
-        }
-
-        // Verify that the session falls within the limits
-        // defined by the configurations
-        if let session,
-            session.start + maxSessionLength + Self.deadlineTolerance > timestamp
-        {
-            return session
-        }
-
-        return nil
-    }
-
-
     // MARK: - Business logic
 
-    /// Starts a new session by first purging old data, closing previous session and then starting a new session.
+    /// Starts the first session of this run after purging old data.
     func startSession() -> SessionItem {
-        // Before restoring the session,
-        // we need to delete the outdated data
         sessionsModel.purge()
 
-        // Close previous session
-        if var previousSession = sessionsModel.sessions.last,
-            !(previousSession.closed ?? false)
-        {
-            previousSession.closed = true
-
-            // Updates corresponding item in `SessionsModel`
-            sessionsModel.update(previousSession)
-
-            let previousSessionId = previousSession.id
-
-            logger.log(level: .info) {
-                "Previous session (id \(previousSessionId)) has been closed."
-            }
-        }
-
-        // Create a new session and save changes.
-        let newSession = createSession()
-        sessionsModel.sync()
-
-        return newSession
+        return createSession()
     }
 
-    func createSession() -> SessionItem {
+    func createSession(at timestamp: Date = Date()) -> SessionItem {
         let newSession = SessionItem(
             id: String.uniqueHexIdentifier(ofLength: 32),
-            start: Date()
+            start: timestamp
         )
 
         // Adds new session item into `SessionsModel`
@@ -316,8 +268,8 @@ class DefaultSession: AgentSession {
         return newSession
     }
 
-    func closeSession() {
-        currentSession.closed = true
+    func closeSession(at timestamp: Date = Date()) {
+        currentSession.close(at: timestamp)
 
         let currentSessionId = currentSession.id
 
@@ -341,8 +293,9 @@ class DefaultSession: AgentSession {
     /// - Returns: The new current session.
     func replaceCurrentSessionLocked(previousSessionId: String?, screenName: String?) -> SessionItem {
         // Performs the closing of the existing session and creates a fresh new one
-        closeSession()
-        currentSession = createSession()
+        let timestamp = Date()
+        closeSession(at: timestamp)
+        currentSession = createSession(at: timestamp)
 
         // Reset in-memory last-activity for the new session
         lastActivity = nil

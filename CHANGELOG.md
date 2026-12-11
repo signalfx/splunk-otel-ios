@@ -24,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `Session.sessionDidResetNotification` is now also posted for the first session of each process, once `SplunkRum.install` has set `SplunkRum.shared`, and always on the main thread (breaking change). Previously, it was posted only when a session rotated, on the rotating thread. #775
 * After a rotation at the maximum session length, the did-reset notification's `userInfo` carries the previous session ID; other did-reset notifications have no `userInfo`. #775
 
+* Outside app termination, `Session.sessionId(for:)` no longer matches timestamps after a session's recorded end. During termination, the current session can still match later timestamps within its maximum-length window. #789
+
 ### Fixed
 
 * HTTP spans no longer emit a negative response body size when the response length is unknown.
