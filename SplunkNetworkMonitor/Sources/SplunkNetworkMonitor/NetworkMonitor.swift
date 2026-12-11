@@ -16,14 +16,8 @@ limitations under the License.
 */
 
 import Foundation
-import Network
 internal import OpenTelemetryApi
 import SplunkCommon
-
-#if canImport(CoreTelephony)
-    import CoreTelephony
-#endif
-
 
 // MARK: - Public
 
@@ -41,12 +35,12 @@ public class NetworkMonitor {
 
     // MARK: - Private
 
-    private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "NetworkMonitorQueue")
-
-    #if canImport(CoreTelephony)
-        private let telephonyInfo = CTTelephonyNetworkInfo()
-    #endif
+    private let queueKey = DispatchSpecificKey<Bool>()
+    private let pathProvider: NetworkMonitorPathProviding
+    private let radioProvider: NetworkMonitorRadioProviding
+    private let scheduleRadioChange: (DispatchQueue, @escaping () -> Void) -> Void
+    private let dateProvider: () -> Date
 
     private var networkChangeEvent = NetworkMonitorEvent(
         timestamp: Date(),
@@ -61,6 +55,8 @@ public class NetworkMonitor {
         radioType: nil
     )
     private var isInitialEvent = true
+    private var isDetecting = false
+    private var detectionGeneration = 0
 
     private var destination: NetworkMonitorDestination = OTelDestination()
 
@@ -85,10 +81,34 @@ public class NetworkMonitor {
 
     // MARK: - Initialization
 
-    public required init() {}
+    public required init() {
+        pathProvider = NWPathMonitorProvider()
+        radioProvider = SystemNetworkMonitorRadioProvider()
+        scheduleRadioChange = { queue, work in
+            queue.asyncAfter(deadline: .now() + 0.1, execute: work)
+        }
+        dateProvider = { Date() }
+        queue.setSpecific(key: queueKey, value: true)
+    }
+
+    init(
+        pathProvider: NetworkMonitorPathProviding,
+        radioProvider: NetworkMonitorRadioProviding,
+        scheduleRadioChange: @escaping (DispatchQueue, @escaping () -> Void) -> Void = { queue, work in
+            queue.asyncAfter(deadline: .now() + 0.1, execute: work)
+        },
+        dateProvider: @escaping () -> Date = { Date() }
+    ) {
+        self.pathProvider = pathProvider
+        self.radioProvider = radioProvider
+        self.scheduleRadioChange = scheduleRadioChange
+        self.dateProvider = dateProvider
+        queue.setSpecific(key: queueKey, value: true)
+    }
 
     deinit {
-        stopDetection()
+        pathProvider.stop()
+        radioProvider.stop()
     }
 
 
@@ -101,81 +121,97 @@ public class NetworkMonitor {
     /// Call this method after setting up your `statusChangeHandler` if you want to receive
     /// network change callbacks.
     public func startDetection() {
-        monitor.pathUpdateHandler = { [weak self] path in
+        queue.async { [self] in
+            startDetectionOnQueue()
+        }
+    }
+
+    private func startDetectionOnQueue() {
+        guard !isDetecting else {
+            return
+        }
+
+        isDetecting = true
+        detectionGeneration += 1
+        isInitialEvent = true
+        let generation = detectionGeneration
+
+        pathProvider.start(on: queue) { [weak self] update in
+            self?.queue
+                .async { [weak self] in
+                    self?.handlePathUpdate(update, generation: generation)
+                }
+        }
+        radioProvider.start { [weak self] in
             guard let self else {
                 return
             }
 
-            networkChangeEvent.timestamp = Date()
-            networkChangeEvent.isConnected = path.status == .satisfied
-            networkChangeEvent.connectionType = getConnectionType(path)
-            networkChangeEvent.radioType = getCurrentRadioType()
-
-            if isInitialEvent {
-                isInitialEvent = false
-                previousChangeEvent = networkChangeEvent
-            }
-            else {
-                sendNetworkChangeSpan()
+            scheduleRadioChange(queue) { [weak self] in
+                self?.queue
+                    .async { [weak self] in
+                        self?.handleRadioChange(generation: generation)
+                    }
             }
         }
-        #if canImport(CoreTelephony)
-            // Radio Access Technologies detection (connection subtype in Otel)
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(radioAccessChanged),
-                name: .CTServiceRadioAccessTechnologyDidChange,
-                object: nil
-            )
-        #endif
 
-        monitor.start(queue: queue)
-
-        // Initial fetch of radio access technologies - dispatch to queue to avoid race with pathUpdateHandler
+        // Read the radio type after path callbacks already queued by start, preserving their ordering.
         queue.async { [weak self] in
-            guard let self else {
+            guard let self, isDetecting, detectionGeneration == generation else {
                 return
             }
 
-            networkChangeEvent.radioType = networkChangeEvent.connectionType == .cellular ? getCurrentRadioType() : nil
+            networkChangeEvent.radioType =
+                networkChangeEvent.connectionType == .cellular
+                ? radioProvider.currentRadioType
+                : nil
         }
     }
 
     /// Stops monitoring network connectivity changes.
     public func stopDetection() {
-        monitor.cancel()
-        monitor.pathUpdateHandler = nil
+        queue.async { [self] in
+            guard isDetecting else {
+                return
+            }
 
-        #if canImport(CoreTelephony)
-            NotificationCenter.default.removeObserver(self, name: .CTServiceRadioAccessTechnologyDidChange, object: nil)
-        #endif
+            isDetecting = false
+            detectionGeneration += 1
+            pathProvider.stop()
+            radioProvider.stop()
+        }
     }
 
-    private func getConnectionType(_ path: NWPath) -> ConnectionType {
-        if path.usesInterfaceType(.wifi) {
-            return .wifi
+    private func performOnQueue(_ work: () -> Void) {
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            work()
+        }
+        else {
+            queue.sync(execute: work)
+        }
+    }
+
+    func waitForPendingEvents() {
+        performOnQueue {}
+    }
+
+    private func handlePathUpdate(_ update: NetworkPathUpdate, generation: Int) {
+        guard isDetecting, detectionGeneration == generation else {
+            return
         }
 
-        if path.usesInterfaceType(.cellular) {
-            return .cellular
+        networkChangeEvent.timestamp = dateProvider()
+        networkChangeEvent.isConnected = update.isConnected
+        networkChangeEvent.connectionType = update.connectionType
+        networkChangeEvent.radioType = update.connectionType == .cellular ? radioProvider.currentRadioType : nil
+
+        if isInitialEvent {
+            isInitialEvent = false
+            previousChangeEvent = networkChangeEvent
         }
-
-        if path.usesInterfaceType(.wiredEthernet) {
-            return .wiredEthernet
+        else {
+            sendNetworkChangeSpan()
         }
-
-        if path.status == .unsatisfied {
-            return .unavailable
-        }
-
-
-        // Check for VPN
-        let isVPN = path.availableInterfaces.contains(where: { iface in
-            iface.type == .other
-                && (iface.name.lowercased().contains("utun") || iface.name.lowercased().contains("ppp") || iface.name.lowercased().contains("ipsec"))
-        })
-
-        return isVPN ? .vpn : .other
     }
 
     private func sendNetworkChangeSpan() {
@@ -194,78 +230,13 @@ public class NetworkMonitor {
         }
     }
 
-    @objc
-    private func radioAccessChanged() {
-        // Dispatch to our serial queue to ensure thread-safe access to telephonyInfo
-        // and add a small delay to allow CoreTelephony to stabilize its internal state
-        queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self else {
-                return
-            }
-
-            isInitialEvent = false
-            networkChangeEvent.timestamp = Date()
-            networkChangeEvent.radioType = getCurrentRadioType()
-            sendNetworkChangeSpan()
+    private func handleRadioChange(generation: Int) {
+        guard isDetecting, detectionGeneration == generation, !isInitialEvent else {
+            return
         }
+
+        networkChangeEvent.timestamp = dateProvider()
+        networkChangeEvent.radioType = radioProvider.currentRadioType
+        sendNetworkChangeSpan()
     }
-
-    // swiftlint:disable cyclomatic_complexity
-    private func getCurrentRadioType() -> String? {
-        #if canImport(CoreTelephony)
-            guard let radioTechnology = telephonyInfo.serviceCurrentRadioAccessTechnology?.values.first else {
-                return nil
-            }
-
-            if #available(iOS 14.1, *) {
-                if radioTechnology == CTRadioAccessTechnologyNRNSA {
-                    return "NRNSA (5G Non-Standalone)"
-                }
-                if radioTechnology == CTRadioAccessTechnologyNR {
-                    return "NR (5G Standalone)"
-                }
-            }
-
-            switch radioTechnology {
-            case CTRadioAccessTechnologyGPRS:
-                return "GPRS (2G)"
-
-            case CTRadioAccessTechnologyEdge:
-                return "EDGE (2G)"
-
-            case CTRadioAccessTechnologyWCDMA:
-                return "WCDMA (3G)"
-
-            case CTRadioAccessTechnologyHSDPA:
-                return "HSDPA (3G)"
-
-            case CTRadioAccessTechnologyHSUPA:
-                return "HSUPA (3G)"
-
-            case CTRadioAccessTechnologyCDMA1x:
-                return "CDMA1x (2G)"
-
-            case CTRadioAccessTechnologyCDMAEVDORev0:
-                return "CDMA EV-DO Rev. 0 (3G)"
-
-            case CTRadioAccessTechnologyCDMAEVDORevA:
-                return "CDMA EV-DO Rev. A (3G)"
-
-            case CTRadioAccessTechnologyCDMAEVDORevB:
-                return "CDMA EV-DO Rev. B (3G)"
-
-            case CTRadioAccessTechnologyeHRPD:
-                return "eHRPD (3G)"
-
-            case CTRadioAccessTechnologyLTE:
-                return "LTE (4G)"
-
-            default:
-                return nil
-            }
-        #else
-            return nil
-        #endif
-    }
-    // swiftlint:enable cyclomatic_complexity
 }
