@@ -228,6 +228,13 @@ final class ControllableRadioChangeScheduler {
     private let lock = NSLock()
     private var pendingChanges: [() -> Void] = []
     private var scheduleExpectation: XCTestExpectation?
+    private var storedScheduledChangeCount = 0
+
+    var scheduledChangeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedScheduledChangeCount
+    }
 
     func schedule(on _: DispatchQueue, work: @escaping () -> Void) {
         lock.lock()
@@ -236,6 +243,13 @@ final class ControllableRadioChangeScheduler {
         scheduleExpectation = nil
         lock.unlock()
         expectation?.fulfill()
+    }
+
+    func scheduleImmediately(on _: DispatchQueue, work: @escaping () -> Void) {
+        lock.lock()
+        storedScheduledChangeCount += 1
+        lock.unlock()
+        work()
     }
 
     func waitForScheduledChange() {

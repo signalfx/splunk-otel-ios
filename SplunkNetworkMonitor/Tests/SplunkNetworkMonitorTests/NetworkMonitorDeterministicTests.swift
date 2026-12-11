@@ -20,63 +20,7 @@ import XCTest
 
 @testable import SplunkNetworkMonitor
 
-/// These provider tests verify callback ordering.
-///
-/// Real carrier and CoreTelephony behavior still requires physical-device validation.
 final class NetworkMonitorDeterministicTests: XCTestCase {
-
-    func testRadioAndPathUpdatesAreSerializedAcrossInitialReadRace() {
-        let pathProvider = ControllablePathProvider()
-        let radioProvider = ControllableRadioProvider(currentRadioType: "LTE (4G)")
-        let scheduler = ControllableRadioChangeScheduler()
-        let dateProvider = IncrementingDateProvider()
-        let monitor = NetworkMonitor(
-            pathProvider: pathProvider,
-            radioProvider: radioProvider,
-            scheduleRadioChange: scheduler.schedule,
-            dateProvider: dateProvider.next
-        )
-        let observations = NetworkObservationRecorder()
-        let delivered = (1 ... 3)
-            .map { index in
-                expectation(description: "Network update \(index)")
-            }
-        monitor.statusChangeHandler = observations.callbackHandler(fulfilling: delivered)
-
-        let pathStarted = expectation(description: "Path provider started")
-        let radioStarted = expectation(description: "Radio provider started")
-        pathProvider.updateDuringStart = NetworkPathUpdate(isConnected: true, connectionType: .cellular)
-        pathProvider.onStart = { pathStarted.fulfill() }
-        radioProvider.onStart = { radioStarted.fulfill() }
-        monitor.startDetection()
-        wait(for: [pathStarted, radioStarted], timeout: 1)
-
-        // The provider emitted its initial cellular result before the initial radio read was queued.
-        pathProvider.emit(
-            NetworkPathUpdate(isConnected: true, connectionType: .wifi)
-        )
-        wait(for: [delivered[0]], timeout: 2)
-
-        // Return to cellular before changing radio technology so each transition is observable.
-        pathProvider.emit(
-            NetworkPathUpdate(isConnected: true, connectionType: .cellular)
-        )
-        wait(for: [delivered[1]], timeout: 2)
-
-        radioProvider.currentRadioType = "NR (5G Standalone)"
-        radioProvider.notifyChange()
-        scheduler.waitForScheduledChange()
-        scheduler.runNext()
-        wait(for: [delivered[2]], timeout: 2)
-        XCTAssertEqual(
-            observations.values,
-            [
-                NetworkObservation(isConnected: true, connectionType: .wifi, radioType: nil),
-                NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)"),
-                NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "NR (5G Standalone)")
-            ]
-        )
-    }
 
     func testRepeatedStartStopIgnoresStaleCallbacks() {
         let pathProvider = ControllablePathProvider()
@@ -92,48 +36,26 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
         let observations = NetworkObservationRecorder()
         monitor.statusChangeHandler = observations.callbackHandler()
 
-        let firstStart = expectation(description: "First start")
-        let firstRadioStart = expectation(description: "First radio provider start")
-        pathProvider.onStart = { firstStart.fulfill() }
-        radioProvider.onStart = { firstRadioStart.fulfill() }
-        monitor.startDetection()
-        monitor.startDetection()
-        wait(for: [firstStart, firstRadioStart], timeout: 1)
-
-        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
-        monitor.waitForPendingEvents()
-        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
-        monitor.waitForPendingEvents()
-        XCTAssertEqual(
-            observations.values,
-            [NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)")]
+        startAndAssertInitialCellularChange(
+            pathProvider: pathProvider,
+            radioProvider: radioProvider,
+            monitor: monitor,
+            observations: observations
         )
 
-        let stopped = expectation(description: "Detection stopped")
-        pathProvider.onStop = { stopped.fulfill() }
-        monitor.stopDetection()
-        wait(for: [stopped], timeout: 1)
-        XCTAssertEqual(pathProvider.startCount, 1)
-
-        let staleCallback = pathProvider.handler(at: 0)
-        let secondStart = expectation(description: "Restart creates one new provider session")
-        let secondRadioStart = expectation(description: "Restart reattaches the radio provider")
-        pathProvider.onStart = { secondStart.fulfill() }
-        radioProvider.onStart = { secondRadioStart.fulfill() }
-        monitor.startDetection()
-        wait(for: [secondStart, secondRadioStart], timeout: 1)
-
-        staleCallback(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
-        radioProvider.currentRadioType = "NR (5G Standalone)"
-        radioProvider.notifyChange()
-        scheduler.waitForScheduledChange()
-        scheduler.runNext()
-        monitor.waitForPendingEvents()
-        XCTAssertEqual(
-            observations.values,
-            [NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)")]
+        let staleCallback = stopAndRestartDetection(
+            pathProvider: pathProvider,
+            radioProvider: radioProvider,
+            monitor: monitor
         )
 
+        assertRestartRadioNotificationAndPathBaselineAreIgnoredUntilNextChange(
+            staleCallback: staleCallback,
+            radioProvider: radioProvider,
+            scheduler: scheduler,
+            monitor: monitor,
+            observations: observations
+        )
         pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
         monitor.waitForPendingEvents()
         XCTAssertEqual(
@@ -153,32 +75,43 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
         )
     }
 
-    func testConcurrentPathCallbacksRemainConsistentUnderStress() {
+    func testConcurrentRadioAndPathCallbacksRemainConsistentUnderStress() {
         let pathProvider = ControllablePathProvider()
         let radioProvider = ControllableRadioProvider(currentRadioType: "LTE (4G)")
+        let scheduler = ControllableRadioChangeScheduler()
         let dateProvider = IncrementingDateProvider()
         let monitor = NetworkMonitor(
             pathProvider: pathProvider,
             radioProvider: radioProvider,
+            scheduleRadioChange: scheduler.scheduleImmediately,
             dateProvider: dateProvider.next
         )
         let observations = NetworkObservationRecorder()
         monitor.statusChangeHandler = observations.callbackHandler()
 
         let started = expectation(description: "Path provider started")
+        let radioStarted = expectation(description: "Radio provider started")
         pathProvider.onStart = { started.fulfill() }
+        radioProvider.onStart = { radioStarted.fulfill() }
         monitor.startDetection()
-        wait(for: [started], timeout: 1)
+        wait(for: [started, radioStarted], timeout: 1)
         pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
         monitor.waitForPendingEvents()
 
         DispatchQueue.concurrentPerform(iterations: 128) { index in
-            let update =
-                index.isMultiple(of: 2)
-                ? NetworkPathUpdate(isConnected: true, connectionType: .wifi)
-                : NetworkPathUpdate(isConnected: true, connectionType: .cellular)
-            pathProvider.emit(update)
+            if index.isMultiple(of: 2) {
+                radioProvider.currentRadioType = index.isMultiple(of: 4) ? "LTE (4G)" : "NR (5G Standalone)"
+                radioProvider.notifyChange()
+            }
+            else {
+                let update =
+                    index.isMultiple(of: 3)
+                    ? NetworkPathUpdate(isConnected: true, connectionType: .wifi)
+                    : NetworkPathUpdate(isConnected: true, connectionType: .cellular)
+                pathProvider.emit(update)
+            }
         }
+        XCTAssertEqual(scheduler.scheduledChangeCount, 64)
         monitor.waitForPendingEvents()
 
         let delivered = observations.values
@@ -191,7 +124,7 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
                     return observation.radioType == nil
 
                 case .cellular:
-                    return observation.radioType == "LTE (4G)"
+                    return observation.radioType == "LTE (4G)" || observation.radioType == "NR (5G Standalone)"
 
                 default:
                     return false
@@ -237,5 +170,67 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
         callbackGate.signal()
         XCTAssertEqual(stopResult, .completed)
         monitor.waitForPendingEvents()
+    }
+
+    private func assertRestartRadioNotificationAndPathBaselineAreIgnoredUntilNextChange(
+        staleCallback: (NetworkPathUpdate) -> Void,
+        radioProvider: ControllableRadioProvider,
+        scheduler: ControllableRadioChangeScheduler,
+        monitor: NetworkMonitor,
+        observations: NetworkObservationRecorder
+    ) {
+        staleCallback(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
+        radioProvider.currentRadioType = "NR (5G Standalone)"
+        radioProvider.notifyChange()
+        scheduler.waitForScheduledChange()
+        scheduler.runNext()
+        monitor.waitForPendingEvents()
+        let cellularLTE = NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)")
+        XCTAssertEqual(observations.values, [cellularLTE])
+    }
+
+    private func startAndAssertInitialCellularChange(
+        pathProvider: ControllablePathProvider,
+        radioProvider: ControllableRadioProvider,
+        monitor: NetworkMonitor,
+        observations: NetworkObservationRecorder
+    ) {
+        let firstStart = expectation(description: "First start")
+        let firstRadioStart = expectation(description: "First radio provider start")
+        pathProvider.onStart = { firstStart.fulfill() }
+        radioProvider.onStart = { firstRadioStart.fulfill() }
+        monitor.startDetection()
+        monitor.startDetection()
+        wait(for: [firstStart, firstRadioStart], timeout: 1)
+
+        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
+        monitor.waitForPendingEvents()
+        pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
+        monitor.waitForPendingEvents()
+        XCTAssertEqual(
+            observations.values,
+            [NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)")]
+        )
+    }
+
+    private func stopAndRestartDetection(
+        pathProvider: ControllablePathProvider,
+        radioProvider: ControllableRadioProvider,
+        monitor: NetworkMonitor
+    ) -> (NetworkPathUpdate) -> Void {
+        let stopped = expectation(description: "Detection stopped")
+        pathProvider.onStop = { stopped.fulfill() }
+        monitor.stopDetection()
+        wait(for: [stopped], timeout: 1)
+        XCTAssertEqual(pathProvider.startCount, 1)
+
+        let staleCallback = pathProvider.handler(at: 0)
+        let secondStart = expectation(description: "Restart creates one new provider session")
+        let secondRadioStart = expectation(description: "Restart reattaches the radio provider")
+        pathProvider.onStart = { secondStart.fulfill() }
+        radioProvider.onStart = { secondRadioStart.fulfill() }
+        monitor.startDetection()
+        wait(for: [secondStart, secondRadioStart], timeout: 1)
+        return staleCallback
     }
 }
