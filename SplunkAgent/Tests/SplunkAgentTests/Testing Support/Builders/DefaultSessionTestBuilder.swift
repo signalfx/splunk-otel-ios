@@ -70,7 +70,7 @@ final class DefaultSessionTestBuilder {
             applicationActivity: applicationActivity
         )
         session.startRefreshing()
-        session.refreshJob?.suspend()
+        session.cancelDeadline()
 
         return session
     }

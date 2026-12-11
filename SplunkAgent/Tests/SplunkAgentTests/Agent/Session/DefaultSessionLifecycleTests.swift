@@ -34,13 +34,13 @@ limitations under the License.
 
         // MARK: - Before the state check starts
 
-        /// Lifecycle notifications before the state check starts neither read the state nor mark the session.
+        /// An early foreground notification settles the launch check without reading UIKit.
         ///
         /// While an installation off the main thread still runs, the session exists but is not yet linked
         /// to the agent, and its state check has not started.
         @Test
         @MainActor
-        func lifecycleBeforeStartChangesNothing() async {
+        func foregroundBeforeStartSettlesLaunchCheck() async {
             let center = NotificationCenter()
             let state = ApplicationActivityStub(.background, unknownOffMainThread: true)
             let session = await QueueTurns.onOwnQueue {
@@ -59,14 +59,14 @@ limitations under the License.
             #expect(session.currentSessionId == sessionId)
             #expect(resets.postCount == 0)
 
-            // The installation starts the check once it has set up the agent
+            // The earlier notification already settled the check. Ignore the stale state snapshot.
             await QueueTurns.onOwnQueue {
                 session.startTimeoutIfInstalledInBackground()
             }
             await QueueTurns.mainQueueTurn()
 
-            #expect(session.enterBackground != nil)
-            #expect(state.readCount == 2)
+            #expect(session.enterBackground == nil)
+            #expect(state.readCount == 0)
         }
 
 
@@ -116,14 +116,12 @@ limitations under the License.
 
         // MARK: - Foreground entry before the state is known
 
-        /// A foreground entry or an activation before the queued read decides the check as a background
-        /// launch, so a launch session older than the timeout ends when the app is opened.
+        /// A foreground entry implies a prior background stay.
         ///
-        /// After a background launch with an installation off the main thread, the process can be
-        /// suspended before the main queue runs the read. When the app is opened, UIKit can post first.
-        @Test(arguments: [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification])
+        /// Activation alone can follow a foreground interruption and leaves the session in place.
+        @Test(arguments: [true, false])
         @MainActor
-        func foregroundBeforeQueuedReadRotatesExpiredSession(notification: Notification.Name) async throws {
+        func launchCheckDistinguishesActivation(entersForeground: Bool) async throws {
             let center = NotificationCenter()
             let state = ApplicationActivityStub(.background, unknownOffMainThread: true)
             let session = QueueTurns.onOwnQueueBlockingCaller {
@@ -139,23 +137,30 @@ limitations under the License.
             let resets = NotificationRecorder(name: DefaultSession.sessionDidResetNotification, center: center)
 
             // The read still waits on the main queue when UIKit posts
-            state.activity = .inactive
+            state.activity = entersForeground ? .inactive : .active
+            let notification = entersForeground ? UIApplication.willEnterForegroundNotification : UIApplication.didBecomeActiveNotification
             center.post(name: notification, object: nil)
 
-            let newSessionId = session.currentSessionId
-            #expect(newSessionId != launchSessionId)
-            #expect(resets.postCount == 1)
+            let currentSessionId = session.currentSessionId
             #expect(session.enterBackground == nil)
+            if entersForeground {
+                #expect(currentSessionId != launchSessionId)
 
-            // The new session holds its start event, with no link to the background launch session
-            let pending = try #require(session.pendingSessionStarts.last)
-            #expect(pending.session.id == newSessionId)
-            #expect(pending.previousSessionId == nil)
+                // The new session has no link to the expired background launch session.
+                let pending = try #require(session.pendingSessionStarts.last)
+                #expect(pending.session.id == currentSessionId)
+                #expect(pending.previousSessionId == nil)
+            }
+            else {
+                #expect(currentSessionId == launchSessionId)
+                #expect(session.pendingSessionStarts.isEmpty)
+            }
 
-            // The queued read finds the check decided
+            // Even a late read reporting background must respect the observed event.
+            state.activity = .background
             await QueueTurns.mainQueueTurn()
             #expect(session.enterBackground == nil)
-            #expect(resets.postCount == 1)
+            #expect(resets.postCount == (entersForeground ? 1 : 0))
         }
 
         /// A foreground entry before the queued read keeps a session younger than the timeout, and the read
@@ -202,7 +207,7 @@ limitations under the License.
             )
             weak var releasedSession = session
 
-            #expect(center.addedObservers.count == 4)
+            #expect(center.addedObservers.count == 5)
             #expect(center.removedObservers.isEmpty)
 
             session = nil

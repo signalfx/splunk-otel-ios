@@ -28,7 +28,12 @@ class DefaultSession: AgentSession {
     /// Serializes external access to stored data.
     let accessQueue: DispatchQueue
 
-    var refreshJob: RepeatingJob?
+    let scheduleDeadline: (Date, @escaping () -> Void) -> SessionDeadlineCall?
+
+    /// Deadline state, guarded by the session access queue.
+    var deadlineCall: SessionDeadlineCall?
+    var lastDeadlineCallRun: Date?
+    var isTerminating = false
 
     let sessionsModel: SessionsModel
     private(set) lazy var currentSession: SessionItem = startSession()
@@ -38,7 +43,16 @@ class DefaultSession: AgentSession {
     /// When the application last entered the background, until the foreground entry that follows.
     ///
     /// Guarded by the access queue.
-    var enterBackground: Date?
+    var enterBackground: Date? {
+        didSet {
+            backgroundEntryRevision &+= 1
+            hasProvisionalBackgroundEntry = false
+        }
+    }
+
+    /// A rotation can release the access queue while lifecycle callbacks record a newer interval.
+    private(set) var backgroundEntryRevision: UInt = 0
+    var hasProvisionalBackgroundEntry = false
 
     /// The session whose rotation has claimed the will-reset notification and not yet finished.
     ///
@@ -51,10 +65,18 @@ class DefaultSession: AgentSession {
     /// Guarded by the access queue.
     var isRefreshing = false
 
-    /// Whether a foreground entry came before ``startRefreshing()``, which then handles it.
+    /// Whether a completed background interval expired the current session.
+    ///
+    /// A later entry can start its own interval before this expiry is processed.
+    var hasPendingBackgroundTimeout = false
+
+    /// The longest completed background stay before the session can read the installed agent's limit.
     ///
     /// Guarded by the access queue.
-    var hasDeferredForegroundEntry = false
+    var backgroundDurationBeforeRefreshing: TimeInterval?
+
+    /// Prevents automatic refreshes on a retained agent after test teardown.
+    var automaticRefreshStopped = false
 
     /// Reads the application state again on the main thread if it was unknown at installation.
     ///
@@ -62,7 +84,7 @@ class DefaultSession: AgentSession {
     var launchObservation: AnyCancellable?
 
     /// Whether the installation's state check still waits for a known state, accessed only on `accessQueue`.
-    private var isLaunchCheckPending = false
+    var isLaunchCheckPending = true
 
     /// Start events held back until their sessions produce telemetry that is accepted for export, oldest first.
     ///
@@ -95,17 +117,6 @@ class DefaultSession: AgentSession {
 
     /// The agent instance to which the session belongs.
     unowned var owner: SplunkRum?
-
-    /// The tolerance of the refresh job's timer (defined in seconds).
-    ///
-    /// A constant, so a session lookup can allow for it before the refresh job exists.
-    static let refreshTolerance: TimeInterval = 0.1
-
-    /// Defines the minimum session refresh interval (defined in seconds).
-    ///
-    /// Default value is 1 second.
-    var sessionRefreshInterval: Double = 1
-
 
     // MARK: - Computed properties
 
@@ -179,20 +190,6 @@ class DefaultSession: AgentSession {
     }
 
 
-    // MARK: - Installation state check
-
-    /// Sets whether the installation's state check waits for a known state, and returns the previous value.
-    @discardableResult
-    func setLaunchCheckPending(_ isPending: Bool) -> Bool {
-        accessQueue.sync {
-            let wasPending = isLaunchCheckPending
-            isLaunchCheckPending = isPending
-
-            return wasPending
-        }
-    }
-
-
     // MARK: - Initialization
 
     /// Creates the session management with its first session.
@@ -206,16 +203,19 @@ class DefaultSession: AgentSession {
     ///     so that other tests cannot change or silence the pool it reads.
     ///   - notificationCenter: The center for lifecycle notifications and the session's reset notifications.
     ///   - applicationActivity: Reads the application state.
+    ///   - scheduleDeadline: Schedules the next session limit check.
     required init(
         sessionsModel: SessionsModel = SessionsModel(),
         logPoolName: String = PackageIdentifier.instance(),
         notificationCenter: NotificationCenter = .default,
-        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity
+        applicationActivity: @escaping () -> ApplicationActivity = DefaultSession.currentApplicationActivity,
+        scheduleDeadline: @escaping (Date, @escaping () -> Void) -> SessionDeadlineCall? = DefaultSession.scheduleOnMainQueue
     ) {
         self.sessionsModel = sessionsModel
         logger = DefaultLogAgent(poolName: logPoolName, category: "Agent")
         self.notificationCenter = notificationCenter
         self.applicationActivity = applicationActivity
+        self.scheduleDeadline = scheduleDeadline
         resetNotifications = SessionResetNotifications(notificationCenter: notificationCenter)
 
         let queueName = PackageIdentifier.default(named: "sessionAccess")
@@ -226,11 +226,11 @@ class DefaultSession: AgentSession {
 
         // Starts observing for application lifecycle, so a background entry during installation is not missed
         hookToAppLifecycle()
+        observeSessionLimitChanges()
     }
 
     deinit {
-        refreshJob?.suspend()
-        refreshJob = nil
+        deadlineCall?.cancel()
 
         lifecycleObservers.forEach(notificationCenter.removeObserver)
     }
@@ -260,7 +260,7 @@ class DefaultSession: AgentSession {
         // Verify that the session falls within the limits
         // defined by the configurations
         if let session,
-            session.start + maxSessionLength + sessionRefreshInterval + Self.refreshTolerance > timestamp
+            session.start + maxSessionLength + Self.deadlineTolerance > timestamp
         {
             return session
         }
@@ -364,7 +364,11 @@ class DefaultSession: AgentSession {
     }
 
     func endSession() {
-        closeSession()
+        accessQueue.sync {
+            isTerminating = true
+            closeSession()
+            scheduleDeadlineLocked()
+        }
         // Nothing is posted at termination, so a held did-reset of the initial session is dropped
         resetNotifications.dropHeld()
 

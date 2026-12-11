@@ -22,13 +22,28 @@ extension DefaultSession {
     // MARK: - Rotations
 
     func refreshSession() {
-        let rotation = accessQueue.sync { () -> (closingSessionId: String, isBackgroundTimeout: Bool)? in
-            if isInBackgroundTooLong() {
-                return (currentSession.id, true)
+        struct Rotation {
+            let closingSessionId: String
+            let isBackgroundTimeout: Bool
+            let revision: UInt?
+        }
+
+        let rotation = accessQueue.sync { () -> Rotation? in
+            guard !isTerminating, !automaticRefreshStopped else {
+                return nil
             }
 
-            if isSessionTooLong() {
-                return (currentSession.id, false)
+            if hasPendingBackgroundTimeout {
+                return Rotation(closingSessionId: currentSession.id, isBackgroundTimeout: true, revision: nil)
+            }
+
+            let limits = sessionLimits
+            if isInBackgroundTooLong(timeout: limits.timeout) {
+                return Rotation(closingSessionId: currentSession.id, isBackgroundTimeout: true, revision: backgroundEntryRevision)
+            }
+
+            if isSessionTooLong(limit: limits.maxLength) {
+                return Rotation(closingSessionId: currentSession.id, isBackgroundTimeout: false, revision: backgroundEntryRevision)
             }
 
             return nil
@@ -46,7 +61,12 @@ extension DefaultSession {
 
             // No "previous session id" is linked, as the old "background" session
             // does not transition to the new session smoothly.
-            rotateSession(closingSessionId: rotation.closingSessionId, previousSessionId: nil, isBackgroundTimeout: true)
+            rotateSession(
+                closingSessionId: rotation.closingSessionId,
+                previousSessionId: nil,
+                isBackgroundTimeout: true,
+                backgroundRevision: rotation.revision
+            )
 
             return
         }
@@ -61,7 +81,8 @@ extension DefaultSession {
         rotateSession(
             closingSessionId: rotation.closingSessionId,
             previousSessionId: rotation.closingSessionId,
-            isBackgroundTimeout: false
+            isBackgroundTimeout: false,
+            backgroundRevision: rotation.revision
         )
     }
 
@@ -77,7 +98,13 @@ extension DefaultSession {
     /// - Parameter previousSessionId: A session id of the previous session, if the old session
     ///   "transitions smoothly" into the new session.
     func rotateSession(previousSessionId: String? = nil) {
-        rotateSession(closingSessionId: currentSessionId, previousSessionId: previousSessionId, isBackgroundTimeout: false)
+        let (sessionId, revision) = accessQueue.sync { (currentSession.id, backgroundEntryRevision) }
+        rotateSession(
+            closingSessionId: sessionId,
+            previousSessionId: previousSessionId,
+            isBackgroundTimeout: false,
+            backgroundRevision: revision
+        )
     }
 
     /// Rotates the session if it is still the closing session.
@@ -95,12 +122,18 @@ extension DefaultSession {
     ///     "transitions smoothly" into the new session.
     ///   - isBackgroundTimeout: Whether the session stayed in the background for too long. The
     ///     background mark is then cleared; otherwise a mark restarts at the rotation.
-    private func rotateSession(closingSessionId: String, previousSessionId: String?, isBackgroundTimeout: Bool) {
+    ///   - backgroundRevision: The live interval consumed by the rotation, if any.
+    private func rotateSession(
+        closingSessionId: String,
+        previousSessionId: String?,
+        isBackgroundTimeout: Bool,
+        backgroundRevision: UInt?
+    ) {
         // Earlier changes are announced first. An observer of them can already have replaced the session
         resetNotifications.releaseHeld()
 
         let claimed = accessQueue.sync { () -> Bool in
-            guard currentSession.id == closingSessionId, willResetSessionId != closingSessionId else {
+            guard !isTerminating, !automaticRefreshStopped, currentSession.id == closingSessionId, willResetSessionId != closingSessionId else {
                 return false
             }
 
@@ -122,7 +155,7 @@ extension DefaultSession {
             willResetSessionId = nil
 
             // Only the claimant replaces the session, so this holds unless a later change breaks that rule
-            guard currentSession.id == closingSessionId else {
+            guard !isTerminating, !automaticRefreshStopped, currentSession.id == closingSessionId else {
                 return false
             }
 
@@ -130,9 +163,12 @@ extension DefaultSession {
 
             // A background timeout ends the background stay. Any other rotation while in the background
             // refreshes the `enterBackground` timestamp, so the new session's timeout starts now.
-            if enterBackground != nil {
-                enterBackground = isBackgroundTimeout ? nil : Date()
+            hasPendingBackgroundTimeout = false
+            if enterBackground != nil, backgroundRevision == backgroundEntryRevision {
+                enterBackground = isBackgroundTimeout ? nil : newSession.start
             }
+
+            scheduleDeadlineLocked()
 
             // The did-reset carries this rotation's new session and the held start's previous session
             resetNotifications.enqueue(.init(sessionId: newSession.id, previousSessionId: previousSessionId))

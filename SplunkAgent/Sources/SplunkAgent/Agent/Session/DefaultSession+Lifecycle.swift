@@ -26,7 +26,7 @@ extension DefaultSession {
 
     // MARK: - Session refreshes
 
-    /// Starts refreshing the session: the repeating refresh job and a first refresh.
+    /// Starts refreshing the session: the first check and the next deadline.
     ///
     /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared` and released the first
     /// session's did-reset notification. Until then nothing rotates the session, so the first did-reset is
@@ -34,39 +34,22 @@ extension DefaultSession {
     /// observers exist from `init`; before this call they only record a background entry and a
     /// foreground entry, and this method handles a recorded foreground entry. Later calls do nothing.
     func startRefreshing() {
-        let start = accessQueue.sync { () -> (isFirst: Bool, hadForegroundEntry: Bool) in
-            guard !isRefreshing else {
-                return (false, false)
+        let started = accessQueue.sync {
+            guard !isRefreshing, !automaticRefreshStopped else {
+                return false
             }
 
             isRefreshing = true
-            defer { hasDeferredForegroundEntry = false }
-
-            return (true, hasDeferredForegroundEntry)
-        }
-
-        guard start.isFirst else {
-            return
-        }
-
-        // Start a perpetual check of the session state
-        refreshJob = RepeatingJob(
-            interval: sessionRefreshInterval,
-            tolerance: Self.refreshTolerance,
-            block: { [weak self] in
-                // We constantly check the situation.
-                // If the current state requires it, we create a new session.
-                self?.refreshSession()
+            if let backgroundDurationBeforeRefreshing {
+                hasPendingBackgroundTimeout = backgroundDurationBeforeRefreshing > sessionTimeout
+                self.backgroundDurationBeforeRefreshing = nil
             }
-        )
-        .resume()
 
-        // A foreground entry during installation is handled now: a session that stayed in the
-        // background for too long is rotated
-        if start.hadForegroundEntry {
-            handleForegroundEntry()
+            scheduleDeadlineLocked()
+            return true
         }
-        else {
+
+        if started {
             refreshSession()
         }
     }
@@ -92,7 +75,7 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.returnFromBackground()
+                self?.returnFromBackground(inferredBackgroundLaunch: true)
             }
 
             // The application is active. The foreground entry before it has usually cleared the
@@ -103,7 +86,7 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.returnFromBackground()
+                self?.returnFromBackground(inferredBackgroundLaunch: false)
             }
 
             // The application is being terminated
@@ -133,64 +116,43 @@ extension DefaultSession {
         let timestamp = Date()
 
         accessQueue.sync {
-            enterBackground = timestamp
+            guard enterBackground == nil || hasProvisionalBackgroundEntry else {
+                return
+            }
 
-            // A foreground entry before this one is over; the app is in the background again
-            hasDeferredForegroundEntry = false
+            enterBackground = timestamp
+            scheduleDeadlineLocked()
         }
     }
 
     /// Rotates a session that stayed in the background for too long, at a foreground entry or an activation.
     ///
-    /// An installation's state check that still waits for the state is decided first, as a background
-    /// launch: the main thread has not run since the installation, so the app was in the background.
-    /// Before ``startRefreshing()`` the entry is only recorded, and that method handles it.
-    private func returnFromBackground() {
-        settleLaunchCheck(inBackground: true)
+    /// A foreground entry can end a background launch before its initial state check runs.
+    /// Activation can also follow a foreground interruption, so it only ends an existing stay.
+    private func returnFromBackground(inferredBackgroundLaunch: Bool) {
+        let timestamp = Date()
+        settleLaunchCheck(inBackground: inferredBackgroundLaunch)
 
-        guard !deferForegroundEntry() else {
-            return
-        }
-
-        handleForegroundEntry()
-    }
-
-    /// Records a foreground entry or an activation that comes before ``startRefreshing()``.
-    ///
-    /// A background stay within the timeout ends here, so the time until ``startRefreshing()`` does not
-    /// count toward the timeout. A stay past the timeout stays marked for ``startRefreshing()``.
-    ///
-    /// - Returns: `true` if the entry is deferred to ``startRefreshing()``.
-    private func deferForegroundEntry() -> Bool {
-        accessQueue.sync {
-            guard !isRefreshing else {
+        let shouldRefresh = accessQueue.sync {
+            guard let enterBackground else {
                 return false
             }
 
-            hasDeferredForegroundEntry = true
-
-            if !isInBackgroundTooLong() {
-                enterBackground = nil
+            let duration = timestamp.timeIntervalSince(enterBackground)
+            if isRefreshing {
+                hasPendingBackgroundTimeout = hasPendingBackgroundTimeout || duration > sessionTimeout
+            }
+            else {
+                backgroundDurationBeforeRefreshing = max(backgroundDurationBeforeRefreshing ?? duration, duration)
             }
 
-            return true
-        }
-    }
-
-    /// Refreshes the session after a background stay, then clears the background mark.
-    private func handleForegroundEntry() {
-        let wasInBackground = accessQueue.sync {
-            enterBackground != nil
+            self.enterBackground = nil
+            scheduleDeadlineLocked()
+            return isRefreshing
         }
 
-        guard wasInBackground else {
-            return
-        }
-
-        refreshSession()
-
-        accessQueue.sync {
-            enterBackground = nil
+        if shouldRefresh {
+            refreshSession()
         }
     }
 
@@ -209,19 +171,22 @@ extension DefaultSession {
     /// The state is known only on the main thread, once the application object exists. When it is unknown
     /// here, as in a SwiftUI `App.init`, which runs before that object exists, or off the main thread, it is
     /// read again on the main thread: at `didFinishLaunchingNotification` and on the main queue. The first of
-    /// these reads that knows the state decides; the other does nothing. A foreground entry or an activation
-    /// before then decides instead, as a background launch.
+    /// these reads that knows the state decides; the other does nothing. An earlier foreground entry
+    /// settles the check as a background launch. An earlier activation settles it without adding a mark.
     ///
     /// In scene and SwiftUI apps the state is `.background` during a foreground launch too; the foreground
     /// entry or the activation that follows clears the mark.
     func startTimeoutIfInstalledInBackground() {
         #if os(iOS) || os(tvOS) || os(visionOS)
+            guard accessQueue.sync(execute: { isLaunchCheckPending }) else {
+                return
+            }
+
             switch applicationActivity() {
             case .background:
-                markInBackground()
+                settleLaunchCheck(inBackground: true)
 
             case .unknown:
-                setLaunchCheckPending(true)
 
                 // After an installation in `App.init`, UIKit posts the notification; after an installation
                 // off the main thread once the launch has ended, only the main queue runs. A read on the
@@ -239,38 +204,30 @@ extension DefaultSession {
 
             case .active,
                 .inactive:
-                break
+                settleLaunchCheck(inBackground: false)
             }
         #endif
     }
 
-    /// Marks the session as being in the background since it started, unless a background entry has marked it.
+    /// Settles the initial launch check once.
     ///
-    /// A read that confirms a background launch can run long after the launch, so the mark is the start of
-    /// the session, not the time of the read. Runs on the main thread: the state reads `.background` only
-    /// there, and the second read and the lifecycle notifications are delivered there.
-    private func markInBackground() {
+    /// Foreground notifications can arrive before the installer reads UIKit. A real background
+    /// entry takes precedence over the session start.
+    private func settleLaunchCheck(inBackground: Bool) {
         accessQueue.sync {
-            guard enterBackground == nil else {
+            guard isLaunchCheckPending else {
+                return
+            }
+
+            isLaunchCheckPending = false
+            guard inBackground, enterBackground == nil else {
                 return
             }
 
             enterBackground = currentSession.start
+            hasProvisionalBackgroundEntry = true
+            scheduleDeadlineLocked()
         }
-    }
-
-    /// Ends a pending state check of the installation, and marks the session if the app is in the background.
-    ///
-    /// The read on the main thread and a foreground entry or an activation can all call it; only the first
-    /// call after the check started has an effect.
-    private func settleLaunchCheck(inBackground: Bool) {
-        let wasPending = setLaunchCheckPending(false)
-
-        guard wasPending, inBackground else {
-            return
-        }
-
-        markInBackground()
     }
 
 

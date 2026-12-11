@@ -250,21 +250,20 @@ extension DefaultSessionTests {
 
         // MARK: - Refreshes
 
-        /// A session does not rotate on a lifecycle change before ``DefaultSession/startRefreshing()``.
-        ///
-        /// The foreground entry is recorded, and ``DefaultSession/startRefreshing()`` handles it: it sees the
-        /// background stay that is still marked, and rotates the session.
-        func testLifecycleDoesNotRotateBeforeRefreshingStarts() throws {
+        /// A stay that ends before refreshing starts is evaluated with the installed limit.
+        func testCompletedStayUsesInstalledTimeout() throws {
             let session = try DefaultSessionTestBuilder.build(named: "notRefreshingDidResetTest", startsRefreshing: false)
             let recorder = SessionResetRecorder()
             let previousId = session.currentSessionId
-            session.testSessionTimeout = 0.5
+            session.testSessionTimeout = 60
             session.enterBackground = Date().addingTimeInterval(-1)
 
-            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
             XCTAssertEqual(session.currentSessionId, previousId)
-            XCTAssertEqual(recorder.posts(naming: [previousId]), [], "The foreground entry waits for refreshing to start.")
+            XCTAssertEqual(recorder.posts(naming: [previousId]), [], "Activation waits for refreshing to start.")
+            XCTAssertNil(session.enterBackground)
 
+            session.testSessionTimeout = 0.5
             session.startRefreshing()
             let newId = session.currentSessionId
 
@@ -379,7 +378,7 @@ extension DefaultSessionTests {
                 session.currentSessionId != previousId
             }
             session.testSessionTimeout = 0.5
-            session.enterBackground = Date().addingTimeInterval(-1)
+            session.applicationDidEnterBackground()
 
             wait(for: [rotated], timeout: 5)
             let newId = session.currentSessionId
