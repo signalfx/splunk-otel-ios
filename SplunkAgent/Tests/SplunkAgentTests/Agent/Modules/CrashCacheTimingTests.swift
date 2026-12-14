@@ -154,7 +154,7 @@ limitations under the License.
         }
 
         private func customData(from crashReports: CrashReports) -> [String: String]? {
-            guard let data = crashReports.crashReporter?.customData else {
+            guard let data = crashReports.reporter.customData else {
                 return nil
             }
 

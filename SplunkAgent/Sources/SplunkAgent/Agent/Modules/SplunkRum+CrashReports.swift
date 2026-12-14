@@ -26,16 +26,17 @@ limitations under the License.
         ///
         /// Returns the observer token. The agent keeps it and removes the observer when it is released.
         static func observeSessionTransitions(for crashReportsModule: SplunkCrashReports.CrashReports) -> NSObjectProtocol {
-            NotificationCenter.default.addObserver(
+            let refreshSessionId = crashReportsModule.makeSessionIdRefreshHandler()
+            return NotificationCenter.default.addObserver(
                 forName: DefaultSession.sessionTransitionNotification,
                 object: nil,
                 queue: nil
-            ) { [weak crashReportsModule] notification in
+            ) { notification in
                 guard notification.object is SessionTransition else {
                     return
                 }
 
-                crashReportsModule?.refreshCachedSessionId()
+                refreshSessionId()
             }
         }
     }
