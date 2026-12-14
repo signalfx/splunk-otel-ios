@@ -49,22 +49,22 @@ final class SessionReplay: SessionReplayModule {
     /// Guards the recording state, the queued module calls and the test counters.
     ///
     /// The proxy decides its module calls under this lock and makes them outside it, one caller at a
-    /// time (see `changeRecording(waitsForOtherThread:_:)`). The module posts its status changes
+    /// time (see `changeRecording(_:)`). The module posts its status changes
     /// synchronously inside `start()` and `stop()`, and an observer can call the proxy from there, so
     /// the proxy never holds this lock across a module call. Lock order: this lock, then the session (through
     /// `hasCurrentSession`). The session does not call back into the proxy, and posts its
     /// notifications outside its own queue.
-    let recordingLock = NSCondition()
+    let recordingLock = NSLock()
 
     /// Module calls decided and not made yet, in order.
     ///
     /// Guarded by `recordingLock`.
     var pendingModuleCalls: [ModuleCall] = []
 
-    /// The thread that makes the queued module calls now, if any.
+    /// Whether a caller is making the queued module calls.
     ///
     /// Guarded by `recordingLock`.
-    var moduleCallThread: pthread_t?
+    var isDrainingModuleCalls = false
 
     /// Whether the app asked to record.
     ///
@@ -93,7 +93,7 @@ final class SessionReplay: SessionReplayModule {
 
     // MARK: - Test support
 
-    // Guarded by `recordingLock`. Tests read them after the calls they count have returned.
+    // Guarded by `recordingLock`. Tests read them after the relevant drain finishes.
     var newSessionsCount = 0
     var startOperationsCount = 0
     var stopOperationsCount = 0
@@ -252,9 +252,9 @@ extension SessionReplay {
     ///
     /// The session posts its transitions on the main thread. A module call in progress on another
     /// thread can wait for the main thread, so the handlers of the transitions queue their calls
-    /// behind it instead of waiting (see `changeRecording(waitsForOtherThread:_:)`).
+    /// behind it instead of waiting (see `changeRecording(_:)`).
     func stopRecordingAtSessionEnd() {
-        changeRecording(waitsForOtherThread: false) {
+        changeRecording {
             pendingModuleCalls.append(.stopIfRecording)
             stoppedForSessionEnd = true
             isStartHeld = recordingRequested
@@ -263,7 +263,7 @@ extension SessionReplay {
 
     /// Ends the current data chunk at a session rotation.
     func cutRecordingAtSessionRotation() {
-        changeRecording(waitsForOtherThread: false) {
+        changeRecording {
             pendingModuleCalls.append(.cut)
         }
     }
@@ -279,8 +279,7 @@ extension SessionReplay {
     ///
     /// The session posts its creation on the main thread, so a held start runs there, unless a
     /// `start()` or `stop()` call on another thread is calling the module: then that thread makes
-    /// the start after its own calls (see `changeRecording(waitsForOtherThread:_:)` for the race this
-    /// widens off the main thread). A start that is not held needs no start call: the app did not ask
+    /// the start after the calls already queued. A start that is not held needs no start call: the app did not ask
     /// to record, or a `start()` call that found this session has already started the module.
     ///
     /// The recording module pauses itself when the app enters the background and resumes when the
@@ -288,7 +287,7 @@ extension SessionReplay {
     /// the app did not ask to record, a creation after a session end stops the module if it
     /// resumed by itself.
     func recordNewSession() {
-        changeRecording(waitsForOtherThread: false) {
+        changeRecording {
             guard isStartHeld else {
                 if stoppedForSessionEnd {
                     stoppedForSessionEnd = false
@@ -318,7 +317,7 @@ extension SessionReplay {
     /// `startNewDataChunk()`, the module's `start()` asks for a fresh snapshot, so the new chunk has
     /// its first frame even on a screen that does not change.
     ///
-    /// Callers hold `recordingLock`, inside `changeRecording(waitsForOtherThread:_:)`.
+    /// Callers hold `recordingLock`, inside `changeRecording(_:)`.
     func startModuleForCurrentSessionLocked() {
         isStartHeld = false
 

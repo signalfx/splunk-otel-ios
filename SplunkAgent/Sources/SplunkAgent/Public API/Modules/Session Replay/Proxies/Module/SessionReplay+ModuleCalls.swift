@@ -42,63 +42,25 @@ extension SessionReplay {
         case cut
     }
 
-    /// Decides module calls under `recordingLock`, then makes them outside it, one caller at a time.
+    /// Decides module calls under the lock, then makes them outside it, one caller at a time.
     ///
-    /// `decide` updates the recording state and queues module calls in `pendingModuleCalls`. The
-    /// module posts its status changes synchronously, so an observer can call `start()` or `stop()`
-    /// again from inside a module call. Such a call on the same thread only decides and queues its
-    /// calls, and returns: the outer caller makes them after the module call in progress, in first in,
-    /// first out order, so calls queued earlier run first.
+    /// A status observer can call the proxy while the module is inside a synchronous status post.
+    /// That observer may run on another thread. Callers therefore always enqueue and return if a
+    /// drain is active. The drainer makes the calls in order and releases ownership under the
+    /// lock after the last call, so a request can never be left without a drainer.
     ///
-    /// When another thread makes module calls, a caller that waits for its turn waits until no thread
-    /// makes them, then decides and makes its calls itself. So `start()` and `stop()` off the main
-    /// thread call the module on the caller's thread before they return, and the session check and the
-    /// module calls that depend on it stay one step. A caller that does not wait decides and queues its
-    /// calls, and returns: the other thread makes them after the calls queued before them. No caller on
-    /// the main thread waits: neither the session's transition handlers, which run there, nor `start()`
-    /// and `stop()` called there. The module call in progress can wait for the main thread, for example
-    /// when the module posts a status change and an app's observer added with `queue: .main` handles
-    /// it, or in an observer that calls `DispatchQueue.main.sync`.
-    ///
-    /// Either way the calls are decided under `recordingLock` and run from one queue, first in, first
-    /// out, by one thread at a time, so they run in the order they were decided, never overlap, and
-    /// none is lost: the thread that makes them checks the queue under the lock before it stops.
-    ///
-    /// Because main-thread callers do not wait, their calls can run on an app thread that calls
-    /// `start()` or `stop()`: a held start, the stop at a session end, the cut at a session rotation, and the calls
-    /// of `start()` and `stop()` made on the main thread. Session Replay 2.0.0 has no locking, and the
-    /// main thread also changes its recording state, so such a call can race with the module's own
-    /// work on the main thread. This only widens a race the app already has when it calls `start()` or
-    /// `stop()` off the main thread. An app that calls them only on the main thread gets no module call
-    /// off the main thread.
-    ///
-    /// - Parameters:
-    ///   - waitsForOtherThread: Whether to wait while another thread makes module calls, instead of
-    ///     leaving the calls to it.
-    ///   - decide: Runs under `recordingLock`.
-    func changeRecording(waitsForOtherThread: Bool = true, _ decide: () -> Void) {
+    /// Calls queued while an app thread drains can run on that thread, including transitions
+    /// received on main. Apps that call the proxy only on main still make every module call there.
+    func changeRecording(_ decide: () -> Void) {
         recordingLock.lock()
-        defer {
-            recordingLock.unlock()
-        }
-
-        if let moduleCallThread {
-            let isCurrentThread = pthread_equal(moduleCallThread, pthread_self()) != 0
-
-            if isCurrentThread || !waitsForOtherThread {
-                decide()
-
-                return
-            }
-        }
-
-        while moduleCallThread != nil {
-            recordingLock.wait()
-        }
+        defer { recordingLock.unlock() }
 
         decide()
-        moduleCallThread = pthread_self()
+        guard !isDrainingModuleCalls, !pendingModuleCalls.isEmpty else {
+            return
+        }
 
+        isDrainingModuleCalls = true
         while !pendingModuleCalls.isEmpty {
             let call = pendingModuleCalls.removeFirst()
 
@@ -108,9 +70,7 @@ extension SessionReplay {
 
             count(madeCall)
         }
-
-        moduleCallThread = nil
-        recordingLock.broadcast()
+        isDrainingModuleCalls = false
     }
 
     /// Makes one module call.

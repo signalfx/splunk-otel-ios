@@ -364,7 +364,7 @@ extension SessionReplayProxyReentrancyTests {
         }
 
         XCTAssertEqual(module.calls.count, callsBefore + 1, "A later stop() did not reach the module.")
-        XCTAssertNil(proxy.moduleCallThread, "A thread still makes module calls.")
+        XCTAssertFalse(proxy.isDrainingModuleCalls, "A thread still makes module calls.")
         XCTAssertTrue(proxy.pendingModuleCalls.isEmpty, "Module calls are left in the queue.")
     }
 }

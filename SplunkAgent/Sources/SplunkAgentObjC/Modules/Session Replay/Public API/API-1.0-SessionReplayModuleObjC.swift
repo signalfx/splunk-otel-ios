@@ -64,15 +64,11 @@ public final class SessionReplayModuleObjC: NSObject {
     /// session, this method holds the request, and recording starts when the next session starts; until then
     /// `state.isRecording` is `NO`.
     ///
-    /// This method runs on the calling thread. With a session, it asks the module to start
-    /// recording before it returns. A request held while there is no session starts recording on the
-    /// main thread, or, if a `start` or `stop` call on another thread is calling the module at
-    /// that moment, on that thread before the call returns.
+    /// If no recording change is in progress, the method asks the module to start on the
+    /// calling thread before returning. A held request starts when the next session starts.
     ///
-    /// Called from a Session Replay status observer while the module is still starting or stopping,
-    /// or on the main thread while another thread is calling the module, this method returns first,
-    /// and its request reaches the module after the module's current call and any calls already
-    /// queued before it.
+    /// During a recording change, the request is queued and this method can return before
+    /// the module acts on it. The module processes queued requests in order after its current call.
     @objc
     public func start() {
         owner.agent.sessionReplay.start()
@@ -86,13 +82,11 @@ public final class SessionReplayModuleObjC: NSObject {
     /// when the application exits. If the application is closed by the user,
     /// the module itself will call it.
     ///
-    /// This method runs on the calling thread and asks the module to stop recording before it
-    /// returns. It also cancels a request that `start()` held while there was no session.
+    /// If no recording change is in progress, the method asks the module to stop on the
+    /// calling thread before returning. This also cancels any held start request.
     ///
-    /// Called from a Session Replay status observer while the module is still starting or stopping,
-    /// or on the main thread while another thread is calling the module, this method returns first,
-    /// and its request reaches the module after the module's current call and any calls already
-    /// queued before it.
+    /// During a recording change, the request is queued and this method can return before
+    /// the module acts on it. The module processes queued requests in order after its current call.
     @objc
     public func stop() {
         owner.agent.sessionReplay.stop()
