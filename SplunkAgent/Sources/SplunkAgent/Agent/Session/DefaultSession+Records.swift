@@ -32,14 +32,12 @@ extension DefaultSession {
             return nil
         }
 
-        let message = {
-            "Could not decode stored sessions, so session history starts empty: \(error)"
-        }
+        let message = "Could not decode stored sessions, so session history starts empty: \(error)"
 
         logger.log(level: .error) {
-            message()
+            message
         }
 
-        return message()
+        return message
     }
 }
