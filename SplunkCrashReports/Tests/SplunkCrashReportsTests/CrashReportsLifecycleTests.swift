@@ -194,15 +194,47 @@ final class CrashReportsLifecycleTests: XCTestCase {
         crashReports.isCrashReportingEnabled = true
         crashReports.sharedState = mockState
 
+        let refresh = crashReports.makeSessionIdRefreshHandler()
         let refreshExpectation = expectation(description: "Refreshed on a background queue")
         DispatchQueue.global(qos: .utility)
             .async {
-                crashReports.refreshCachedSessionId()
+                refresh()
                 refreshExpectation.fulfill()
             }
         wait(for: [refreshExpectation], timeout: 2)
 
         waitForCachedSessionId("background-session-id", in: crashReports)
+    }
+
+    func testQueuedRefreshDoesNotRestoreEndedId() throws {
+        XCTAssertTrue(Thread.isMainThread)
+        let crashReports = CrashReports()
+        let mockState = MockLifecycleSharedState()
+        mockState.sessionId = "ended-session-id"
+        crashReports.configureCrashReporter()
+        crashReports.isCrashReportingEnabled = true
+        crashReports.sharedState = mockState
+        crashReports.refreshCachedSessionId()
+        let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
+        XCTAssertEqual(customData(from: crashReports)?[sessionIdKey], "ended-session-id")
+
+        let refresh = crashReports.makeSessionIdRefreshHandler()
+        let enqueued = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility)
+            .async {
+                refresh()
+                enqueued.signal()
+            }
+        XCTAssertEqual(enqueued.wait(timeout: .now() + 2), .success)
+
+        mockState.sessionId = ""
+        crashReports.refreshCachedSessionId()
+        XCTAssertNil(try XCTUnwrap(customData(from: crashReports))[sessionIdKey])
+
+        let drained = expectation(description: "The queued refresh has run")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+        XCTAssertNil(try XCTUnwrap(customData(from: crashReports))[sessionIdKey])
     }
 
     func testRefreshCachedIdNoWriteWhenCrashOff() {
@@ -222,7 +254,7 @@ final class CrashReportsLifecycleTests: XCTestCase {
         }
         wait(for: [drainExpectation], timeout: 2)
 
-        XCTAssertNil(crashReports.crashReporter?.customData, "A crash reporter that is not enabled got custom data.")
+        XCTAssertNil(crashReports.reporter.customData, "A crash reporter that is not enabled got custom data.")
     }
 
     func testQueuedDeviceStatsKeepsNewId() throws {
@@ -324,7 +356,7 @@ final class CrashReportsLifecycleTests: XCTestCase {
     }
 
     private func customData(from crashReports: CrashReports) -> [String: String]? {
-        guard let data = crashReports.crashReporter?.customData else {
+        guard let data = crashReports.reporter.customData else {
             return nil
         }
 

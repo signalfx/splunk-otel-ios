@@ -67,7 +67,7 @@ limitations under the License.
 
         /// The session ID PLCrashReporter would write into a report now, or `nil`.
         private func sessionIdInCrashData(of crashReports: CrashReports) -> String? {
-            guard let data = crashReports.crashReporter?.customData else {
+            guard let data = crashReports.reporter.customData else {
                 return nil
             }
 
