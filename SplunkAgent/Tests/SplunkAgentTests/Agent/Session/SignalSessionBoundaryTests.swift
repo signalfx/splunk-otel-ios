@@ -298,14 +298,10 @@ final class SignalSessionBoundaryTests: XCTestCase {
     /// Drains the in-memory batch through the session policy into the recording exporter.
     private func exportBufferedSpans(of fixture: BoundaryFixture) {
         let drained = expectation(description: "Buffered spans drained")
-        let traceProcessor = fixture.traceProcessor
-
-        DispatchQueue.global(qos: .utility)
-            .async {
-                if traceProcessor.forceFlushBufferedSpans(timeout: 5) == .success {
-                    drained.fulfill()
-                }
-            }
+        fixture.traceProcessor.persistBufferedSpans(timeout: 5) { succeeded in
+            XCTAssertTrue(succeeded, "The trace batch could not be drained.")
+            drained.fulfill()
+        }
 
         wait(for: [drained], timeout: 10)
     }
