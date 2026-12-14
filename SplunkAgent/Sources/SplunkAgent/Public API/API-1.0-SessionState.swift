@@ -17,9 +17,10 @@ limitations under the License.
 
 /// A state object that reflects the current session's state.
 ///
-/// The agent can have no session, for example before installation or when it is sampled out. Then
-/// ``SessionState/id``, ``SessionState/start`` and ``SessionState/lastActivity`` are `nil`. Check a
-/// value before you use it:
+/// The agent can have no session before installation, when it is sampled out, or while
+/// foreground-aware mode is waiting to start a session. Then ``SessionState/id``,
+/// ``SessionState/start`` and ``SessionState/lastActivity`` are `nil`.
+/// These properties are optional in compatibility mode too. Unwrap the values your code uses:
 ///
 /// ```swift
 /// if let sessionId = SplunkRum.shared.session.state.id {
