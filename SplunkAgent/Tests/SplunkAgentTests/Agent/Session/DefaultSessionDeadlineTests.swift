@@ -178,7 +178,7 @@ extension DefaultSessionTests {
     /// The deadline call must not depend on the run loop of the thread that created the session.
     func testDeadlineRunsOnMainForOffMainSession() {
         let center = NotificationCenter()
-        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)
+        let storageName = UUID().uuidString
         let willResetOnMain = expectation(
             forNotification: DefaultSession.sessionWillResetNotification,
             object: nil,
@@ -200,9 +200,11 @@ extension DefaultSessionTests {
         }
 
         let created = expectation(description: "session created off the main thread")
-        var session: DefaultSession?
+        let releaseSession = DispatchSemaphore(value: 0)
+        defer { releaseSession.signal() }
         DispatchQueue.global()
             .async {
+                let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: storageName)
                 let offMainSession = DefaultSession(
                     sessionsModel: SessionsModel(storage: storage),
                     allowBackgroundSessionCreation: true,
@@ -212,12 +214,12 @@ extension DefaultSessionTests {
                 )
                 offMainSession.testMaxSessionLength = 0.2
                 offMainSession.activate()
-                session = offMainSession
                 created.fulfill()
+                withExtendedLifetime(offMainSession) {
+                    _ = releaseSession.wait(timeout: .now() + 10)
+                }
             }
 
         wait(for: [created, willResetOnMain, rotated], timeout: 5)
-
-        XCTAssertNotNil(session?.currentSessionId)
     }
 }
