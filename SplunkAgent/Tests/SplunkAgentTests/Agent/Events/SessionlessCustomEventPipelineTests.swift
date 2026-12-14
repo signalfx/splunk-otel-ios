@@ -110,14 +110,10 @@ final class SessionlessCustomEventPipelineTests: XCTestCase {
     /// Drains the in-memory batch through the session policy and the interceptor.
     private func flushBufferedSpans(of eventManager: DefaultEventManager) {
         let flushed = expectation(description: "Buffered spans flushed")
-        let traceProcessor = eventManager.concreteTraceProcessor
-
-        DispatchQueue.global(qos: .utility)
-            .async {
-                if traceProcessor.forceFlushBufferedSpans(timeout: 5) == .success {
-                    flushed.fulfill()
-                }
-            }
+        eventManager.concreteTraceProcessor.persistBufferedSpans(timeout: 5) { succeeded in
+            XCTAssertTrue(succeeded, "The trace batch could not be drained.")
+            flushed.fulfill()
+        }
 
         wait(for: [flushed], timeout: 10)
     }
