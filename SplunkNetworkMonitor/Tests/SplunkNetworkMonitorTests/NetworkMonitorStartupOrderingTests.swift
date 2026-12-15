@@ -25,6 +25,36 @@ import XCTest
 /// Real carrier and CoreTelephony behavior still requires physical-device validation.
 final class NetworkMonitorStartupOrderingTests: XCTestCase {
 
+    func testQueuedPathUpdatesUseCallbackReceiptTime() {
+        let pathProvider = ControllablePathProvider()
+        let radioProvider = ControllableRadioProvider(currentRadioType: "LTE (4G)")
+        let observations = NetworkObservationRecorder()
+        // The startup hook and the monitor's clock reads run on the monitor queue.
+        var now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let monitor = NetworkMonitor(pathProvider: pathProvider, radioProvider: radioProvider, dateProvider: { now })
+        monitor.statusChangeHandler = observations.callbackHandler()
+        pathProvider.onStart = {
+            pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
+            now.addTimeInterval(0.01)
+            pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .cellular))
+            now.addTimeInterval(0.01)
+            pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wiredEthernet))
+        }
+
+        monitor.startDetection()
+        // The first barrier waits for startup to enqueue the updates.
+        monitor.waitForPendingEvents()
+        monitor.waitForPendingEvents()
+
+        XCTAssertEqual(
+            observations.values,
+            [
+                NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "LTE (4G)"),
+                NetworkObservation(isConnected: true, connectionType: .wiredEthernet, radioType: nil)
+            ]
+        )
+    }
+
     func testRadioAndPathUpdatesAreSerializedAcrossInitialReadRace() {
         let pathProvider = ControllablePathProvider()
         let radioProvider = ControllableRadioProvider(currentRadioType: "LTE (4G)")

@@ -63,8 +63,8 @@ public class NetworkMonitor {
 
     // MARK: - Public
 
-    /// An instance of the Agent shared state object, which is used to obtain agent's state, e.g. a session id.
-    public unowned var sharedState: AgentSharedState?
+    /// The agent state used to enrich telemetry while the state is available.
+    public weak var sharedState: AgentSharedState?
 
     /// Shared instance of NetworkMonitor for singleton access.
     public static let shared = NetworkMonitor()
@@ -137,10 +137,15 @@ public class NetworkMonitor {
         let generation = detectionGeneration
 
         pathProvider.start(on: queue) { [weak self] update in
-            self?.queue
-                .async { [weak self] in
-                    self?.handlePathUpdate(update, generation: generation)
-                }
+            guard let self else {
+                return
+            }
+
+            // Debounce by callback receipt time, even if the monitor queue is busy.
+            let timestamp = dateProvider()
+            queue.async { [weak self] in
+                self?.handlePathUpdate(update, timestamp: timestamp, generation: generation)
+            }
         }
         radioProvider.start { [weak self] in
             guard let self else {
@@ -168,9 +173,19 @@ public class NetworkMonitor {
         }
     }
 
-    /// Stops monitoring network connectivity changes.
+    /// Requests a stop and returns before the monitor processes it.
     public func stopDetection() {
+        stopDetection {}
+    }
+
+    /// Requests a stop and calls the completion after the current detection run ends.
+    ///
+    /// - Parameter completion: Called on the monitor queue after provider cancellation,
+    ///   or when the stop request is processed if detection is already stopped.
+    public func stopDetection(completion: @escaping @Sendable () -> Void) {
         queue.async { [self] in
+            defer { completion() }
+
             guard isDetecting else {
                 return
             }
@@ -195,12 +210,12 @@ public class NetworkMonitor {
         performOnQueue {}
     }
 
-    private func handlePathUpdate(_ update: NetworkPathUpdate, generation: Int) {
+    private func handlePathUpdate(_ update: NetworkPathUpdate, timestamp: Date, generation: Int) {
         guard isDetecting, detectionGeneration == generation else {
             return
         }
 
-        networkChangeEvent.timestamp = dateProvider()
+        networkChangeEvent.timestamp = timestamp
         networkChangeEvent.isConnected = update.isConnected
         networkChangeEvent.connectionType = update.connectionType
         networkChangeEvent.radioType = update.connectionType == .cellular ? radioProvider.currentRadioType : nil

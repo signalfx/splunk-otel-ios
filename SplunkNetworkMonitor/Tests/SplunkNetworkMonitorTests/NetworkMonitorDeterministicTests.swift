@@ -16,11 +16,42 @@ limitations under the License.
 */
 
 import Foundation
+import SplunkCommon
 import XCTest
 
 @testable import SplunkNetworkMonitor
 
 final class NetworkMonitorDeterministicTests: XCTestCase {
+
+    func testQueuedPathUpdateSurvivesOwnerReleaseBeforeStopCompletes() {
+        let pathProvider = ControllablePathProvider()
+        let radioProvider = ControllableRadioProvider(currentRadioType: nil)
+        let dateProvider = IncrementingDateProvider()
+        let monitor = NetworkMonitor(
+            pathProvider: pathProvider,
+            radioProvider: radioProvider,
+            dateProvider: dateProvider.next
+        )
+        let delivered = expectation(description: "Queued path change delivered")
+        let providerStopped = expectation(description: "Path provider stopped")
+        let completed = expectation(description: "Stop completed")
+        pathProvider.onStop = { providerStopped.fulfill() }
+        monitor.statusChangeHandler = { [weak monitor] _, _, _ in
+            XCTAssertNil(monitor?.sharedState)
+            delivered.fulfill()
+        }
+        pathProvider.onStart = {
+            var owner: NetworkMonitorSharedState? = NetworkMonitorSharedState()
+            monitor.sharedState = owner
+            pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
+            pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
+            monitor.stopDetection { completed.fulfill() }
+            owner = nil
+        }
+
+        monitor.startDetection()
+        wait(for: [delivered, providerStopped, completed], timeout: 2, enforceOrder: true)
+    }
 
     func testRepeatedStartStopIgnoresStaleCallbacks() {
         let pathProvider = ControllablePathProvider()
@@ -232,5 +263,14 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
         monitor.startDetection()
         wait(for: [secondStart, secondRadioStart], timeout: 1)
         return staleCallback
+    }
+}
+
+private final class NetworkMonitorSharedState: AgentSharedState {
+    let sessionId = "test-session"
+    let agentVersion = "test-version"
+
+    func applicationState(for _: Date) -> String? {
+        nil
     }
 }

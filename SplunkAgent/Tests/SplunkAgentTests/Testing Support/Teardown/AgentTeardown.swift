@@ -93,7 +93,11 @@ enum AgentTeardown {
                 network.uninstall()
 
             case let networkMonitor as NetworkMonitor:
-                networkMonitor.stopDetection()
+                await withCheckedContinuation { continuation in
+                    networkMonitor.stopDetection {
+                        continuation.resume()
+                    }
+                }
 
             case let slowFrameDetector as SplunkSlowFrameDetector.SlowFrameDetector:
                 await slowFrameDetector.stop()
