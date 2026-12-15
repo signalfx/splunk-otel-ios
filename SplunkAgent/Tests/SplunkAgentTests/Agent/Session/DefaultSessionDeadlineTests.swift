@@ -199,14 +199,7 @@ extension DefaultSessionTests {
             return true
         }
         let didResets = LockedValue<[(object: String?, onMain: Bool)]>([])
-        let didResetObserver = center.addObserver(
-            forName: DefaultSession.sessionDidResetNotification,
-            object: nil,
-            queue: nil
-        ) { notification in
-            // The append is a get then a set; the posts never overlap (creation first, rotation 0.2 s later on main).
-            didResets.value.append((notification.object as? String, Thread.isMainThread))
-        }
+        let didResetObserver = observeDidResets(in: center, recording: didResets)
         defer { center.removeObserver(didResetObserver) }
 
         let created = expectation(description: "session created off the main thread")
@@ -236,5 +229,21 @@ extension DefaultSessionTests {
         let entries = didResets.value
         XCTAssertEqual(entries.prefix(2).map(\.object), ["session-1", "session-2"])
         XCTAssertTrue(entries.allSatisfy(\.onMain), "A did-reset was posted off the main thread.")
+    }
+
+    // MARK: - Helpers
+
+    private func observeDidResets(
+        in center: NotificationCenter,
+        recording didResets: LockedValue<[(object: String?, onMain: Bool)]>
+    ) -> NSObjectProtocol {
+        center.addObserver(
+            forName: DefaultSession.sessionDidResetNotification,
+            object: nil,
+            queue: nil
+        ) { notification in
+            // The append is a get then a set; the posts never overlap (creation first, rotation 0.2 s later on main).
+            didResets.value.append((notification.object as? String, Thread.isMainThread))
+        }
     }
 }
