@@ -6,6 +6,8 @@
     <dict>
           <key>NSAllowsArbitraryLoads</key>
           <false/>
+          <key>NSAllowsLocalNetworking</key>
+          <true/>
            <key>NSExceptionDomains</key>
            <dict>
                 <key>appdynamics-cloudkart-demo.e2e.appd-test.com</key> <!--Include your domain at this line -->
