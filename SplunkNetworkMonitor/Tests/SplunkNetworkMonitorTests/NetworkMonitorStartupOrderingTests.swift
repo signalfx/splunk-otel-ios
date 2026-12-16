@@ -25,6 +25,48 @@ import XCTest
 /// Real carrier and CoreTelephony behavior still requires physical-device validation.
 final class NetworkMonitorStartupOrderingTests: XCTestCase {
 
+    func testQueuedRadioChangeDoesNotSuppressWiFiTransition() {
+        let pathProvider = ControllablePathProvider()
+        let radioProvider = ControllableRadioProvider(currentRadioType: "LTE (4G)")
+        let observations = NetworkObservationRecorder()
+        let updatesQueued = expectation(description: "Radio and Wi-Fi updates queued")
+        // The providers deliver these callbacks and advance the clock on the monitor queue.
+        var now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let monitor = NetworkMonitor(
+            pathProvider: pathProvider,
+            radioProvider: radioProvider,
+            scheduleRadioChange: { queue, work in
+                let deliverUpdates = DispatchWorkItem {
+                    now.addTimeInterval(0.1)
+                    radioProvider.currentRadioType = "NR (5G Standalone)"
+                    work()
+                    now.addTimeInterval(0.01)
+                    pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
+                    // Processing time is only 1 ms after Wi-Fi receipt.
+                    now.addTimeInterval(0.001)
+                    updatesQueued.fulfill()
+                }
+                queue.async(execute: deliverUpdates)
+            },
+            dateProvider: { now }
+        )
+        monitor.statusChangeHandler = observations.callbackHandler()
+        pathProvider.updateDuringStart = NetworkPathUpdate(isConnected: true, connectionType: .cellular)
+        radioProvider.onStart = { radioProvider.notifyChange() }
+
+        monitor.startDetection()
+        wait(for: [updatesQueued], timeout: 1)
+        monitor.waitForPendingEvents()
+
+        XCTAssertEqual(
+            observations.values,
+            [
+                NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "NR (5G Standalone)"),
+                NetworkObservation(isConnected: true, connectionType: .wifi, radioType: nil)
+            ]
+        )
+    }
+
     func testQueuedPathUpdatesUseCallbackReceiptTime() {
         let pathProvider = ControllablePathProvider()
         let radioProvider = ControllableRadioProvider(currentRadioType: "LTE (4G)")

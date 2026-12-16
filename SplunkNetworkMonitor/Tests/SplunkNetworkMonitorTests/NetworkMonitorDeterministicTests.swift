@@ -45,7 +45,7 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
             monitor.sharedState = owner
             pathProvider.emit(NetworkPathUpdate(isConnected: false, connectionType: .unavailable))
             pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
-            monitor.stopDetection { completed.fulfill() }
+            monitor.stopDetectionWithCompletion { completed.fulfill() }
             owner = nil
         }
 
@@ -193,7 +193,8 @@ final class NetworkMonitorDeterministicTests: XCTestCase {
         wait(for: [callbackEntered], timeout: 1)
 
         stopCallerQueue.async {
-            monitor.stopDetection()
+            let stop = monitor.stopDetection
+            stop()
             stopReturned.fulfill()
         }
         let stopResult = XCTWaiter.wait(for: [stopReturned], timeout: 1)

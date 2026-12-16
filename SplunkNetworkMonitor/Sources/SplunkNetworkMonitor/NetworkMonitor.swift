@@ -153,10 +153,14 @@ public class NetworkMonitor {
             }
 
             scheduleRadioChange(queue) { [weak self] in
-                self?.queue
-                    .async { [weak self] in
-                        self?.handleRadioChange(generation: generation)
-                    }
+                guard let self else {
+                    return
+                }
+
+                let timestamp = dateProvider()
+                queue.async { [weak self] in
+                    self?.handleRadioChange(timestamp: timestamp, generation: generation)
+                }
             }
         }
 
@@ -175,14 +179,14 @@ public class NetworkMonitor {
 
     /// Requests a stop and returns before the monitor processes it.
     public func stopDetection() {
-        stopDetection {}
+        stopDetectionWithCompletion {}
     }
 
     /// Requests a stop and calls the completion after the current detection run ends.
     ///
     /// - Parameter completion: Called on the monitor queue after provider cancellation,
     ///   or when the stop request is processed if detection is already stopped.
-    public func stopDetection(completion: @escaping @Sendable () -> Void) {
+    public func stopDetectionWithCompletion(_ completion: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             defer { completion() }
 
@@ -245,12 +249,12 @@ public class NetworkMonitor {
         }
     }
 
-    private func handleRadioChange(generation: Int) {
+    private func handleRadioChange(timestamp: Date, generation: Int) {
         guard isDetecting, detectionGeneration == generation, !isInitialEvent else {
             return
         }
 
-        networkChangeEvent.timestamp = dateProvider()
+        networkChangeEvent.timestamp = timestamp
         networkChangeEvent.radioType = radioProvider.currentRadioType
         sendNetworkChangeSpan()
     }

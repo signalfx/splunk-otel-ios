@@ -94,7 +94,7 @@ enum AgentTeardown {
 
             case let networkMonitor as NetworkMonitor:
                 await withCheckedContinuation { continuation in
-                    networkMonitor.stopDetection {
+                    networkMonitor.stopDetectionWithCompletion {
                         continuation.resume()
                     }
                 }

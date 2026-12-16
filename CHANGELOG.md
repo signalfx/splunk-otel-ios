@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-* Network Monitor keeps path changes spaced by their callback time even when its queue is busy, and queued callbacks can finish safely after the agent state is released. Callers can use a stop completion to wait for provider cancellation. DEMRUM-7375
+* Network Monitor timestamps path callbacks on receipt and radio callbacks after stabilization so queue delays do not suppress distinct changes. Queued callbacks can finish safely after the agent state is released. Callers can use `stopDetectionWithCompletion(_:)` to wait for provider cancellation. DEMRUM-7375
 * HTTP spans no longer emit a negative response body size when the response length is unknown.
 * Fixed missing URLSession network spans when AppDynamics starts before Splunk and wraps the SDK's probe task.
 * A page in an instrumented web view now asks the app for the current session as soon as it loads, and again when it returns from the back-forward cache. Before, a page that loaded after a session change used the session of the first `integrateWithBrowserRum(_:)` call for up to 5 seconds. DEMRUM-6858
