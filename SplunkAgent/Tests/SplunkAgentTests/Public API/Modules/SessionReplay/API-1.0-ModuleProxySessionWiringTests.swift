@@ -27,7 +27,7 @@ final class SessionReplayProxyWiringTests: XCTestCase {
 
     // MARK: - Tests
 
-    func testInstalledProxyFollowsTheAgentSession() throws {
+    func testInstalledProxyTracksSession() throws {
         // A foreground-aware session for an active app, so the test does not depend on the agent's mode.
         let session = DefaultSession(applicationActivity: { .active }, scheduleDeadline: { _, _ in nil })
         let agent = try AgentTestBuilder.build(with: ConfigurationTestBuilder.buildDefault(), session: session)

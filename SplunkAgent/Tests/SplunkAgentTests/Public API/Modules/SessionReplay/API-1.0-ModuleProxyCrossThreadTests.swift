@@ -21,11 +21,10 @@ import XCTest
 
 extension SessionReplayProxyReentrancyTests {
 
-    func testOffMainObserverStopReturnsBeforeStartFinishes() {
+    func testOffMainObserverStopReturnsDuringStart() {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        // The workers only use start() and stop(), which serialize their state in the proxy.
-        let proxy = LockedValue(SessionReplayTestBuilder.buildDefault(recordingControl: module) { true })
+        let recording = SessionReplayRecording(control: module, hasCurrentSession: { true })
 
         let observerQueue = DispatchQueue(label: "Replay status observer")
         let observerReturned = DispatchSemaphore(value: 0)
@@ -34,7 +33,7 @@ extension SessionReplayProxyReentrancyTests {
         let callsWhenObserverReturned = LockedValue(-1)
         module.onNextCall(.start) {
             observerQueue.async {
-                _ = proxy.value.stop()
+                recording.stop()
                 callsWhenObserverReturned.value = module.calls.count
                 observerReturned.signal()
                 observerFinished.fulfill()
@@ -45,7 +44,7 @@ extension SessionReplayProxyReentrancyTests {
         let startReturned = expectation(description: "The calling thread returned")
         DispatchQueue(label: "Replay app call")
             .async {
-                _ = proxy.value.start()
+                recording.start()
                 startReturned.fulfill()
             }
         wait(for: [observerFinished, startReturned], timeout: 5)

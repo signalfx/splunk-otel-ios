@@ -51,7 +51,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
             recording?.stop()
         }
 
-        try runOffMain { [recording = proxy.recording] in
+        try QueueTurns.waitForWorker(timeout: Self.timeout) { [recording = proxy.recording] in
             recording.start()
         }
 
@@ -70,7 +70,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
             recording?.start()
         }
 
-        try runOffMain { [recording = proxy.recording] in
+        try QueueTurns.waitForWorker(timeout: Self.timeout) { [recording = proxy.recording] in
             recording.stop()
         }
 
@@ -81,7 +81,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         try assertProxyStillServesCalls(proxy, module: module)
     }
 
-    func testStopInsideHeldStartRunsAfterRestart() throws {
+    func testReentrantStopFollowsHeldRestart() throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let hasSession = LockedValue(true)
@@ -98,7 +98,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         }
 
         hasSession.value = true
-        try runOffMain { [recording = proxy.recording] in
+        try QueueTurns.waitForWorker(timeout: Self.timeout) { [recording = proxy.recording] in
             recording.handle(.created("second"))
         }
 
@@ -116,7 +116,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
     ///
     /// The off-main module start waits until main has handled a rotation. A timeout lets this test
     /// fail if the handler waits for start to finish.
-    func testRotationDuringOffMainStartLeavesRecordingCallsUnchanged() throws {
+    func testRotationDuringStartAddsNoCalls() throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
@@ -137,10 +137,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
             }
 
         XCTAssertEqual(startIsCalling.wait(timeout: .now() + Self.timeout), .success, "start() did not call the module.")
-        NotificationCenter.default.post(
-            name: DefaultSession.sessionTransitionNotification,
-            object: SessionTransition.rotated(previous: "session-a", current: "session-b")
-        )
+        postSessionTransition(.rotated(previous: "session-a", current: "session-b"))
         mainHandledRotation.signal()
 
         XCTAssertEqual(startReturned.wait(timeout: .now() + Self.timeout), .success, "start() did not return.")
@@ -151,7 +148,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         try assertProxyStillServesCalls(proxy, module: module)
     }
 
-    func testEndAndCreationWhileStartWaitsForHandlerThread() throws {
+    func testSessionGapDuringStartQueuesRestart() throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let hasSession = LockedValue(true)
@@ -183,7 +180,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
     ///
     /// The hop waits with a timeout instead of `DispatchQueue.main.sync`, so a `stop()` that waits for
     /// the start fails the test instead of hanging the test run.
-    func testMainStopWhileOffMainStartWaitsForMainDoesNotWait() throws {
+    func testMainStopUnblocksWaitingStart() throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
@@ -221,7 +218,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
     /// `stop()` and `start()` on the main thread return before their module calls while another
     /// thread calls the module, and their calls still run there, in order, after its call.
-    func testMainStopStartWhileOffMainCallReturnBeforeModuleCalls() throws {
+    func testMainStopAndStartReturnBeforeModuleCalls() throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
@@ -263,59 +260,50 @@ extension SessionReplayProxyReentrancyTests {
 
     // MARK: - Test support
 
-    /// Runs `work` on another thread and fails if it does not return within the timeout.
-    private func runOffMain(_ work: @escaping @Sendable () -> Void) throws {
-        let returned = DispatchSemaphore(value: 0)
-        DispatchQueue.global()
-            .async {
-                work()
-                returned.signal()
-            }
-
-        guard returned.wait(timeout: .now() + Self.timeout) == .success else {
-            throw ProxyBlockedError()
-        }
-    }
-
     /// Calls `start()` on another thread while `handleTransition` runs on a stand-in for the main
     /// thread, and the module's start waits for that thread, as `DispatchQueue.main.sync` does.
     ///
-    /// Fails if the handler or `start()` does not return within the timeout: the handler waited for
-    /// the thread in `start()`, which waited for the handler's thread.
+    /// A bounded wait lets the fake start return even if the handler waits for it. The test
+    /// checks that the handler returned while the start was still in flight.
     private func runWhileStartWaitsForHandlerThread(
         recording: SessionReplayRecording,
         module: RecordingControlSpy,
         handleTransition: @escaping @Sendable () -> Void
     ) throws {
         let handlerQueue = DispatchQueue(label: "SessionReplayProxyReentrancyTests.handler")
-        let startIsCalling = DispatchSemaphore(value: 0)
+        let startEntered = DispatchSemaphore(value: 0)
+        let handlerReturned = DispatchSemaphore(value: 0)
+        let startSawHandlerReturn = LockedValue(false)
         module.onNextCall(.start) {
-            startIsCalling.signal()
-            handlerQueue.sync {}
+            startEntered.signal()
+            startSawHandlerReturn.value = handlerReturned.wait(timeout: .now() + Self.waitForMain) == .success
         }
 
-        let handled = DispatchSemaphore(value: 0)
-        handlerQueue.async {
-            guard startIsCalling.wait(timeout: .now() + Self.timeout) == .success else {
+        let handler = DispatchWorkItem {
+            guard startEntered.wait(timeout: .now() + Self.timeout) == .success else {
                 return
             }
 
             handleTransition()
-            handled.signal()
+            handlerReturned.signal()
+        }
+        handlerQueue.async(execute: handler)
+        defer {
+            XCTAssertEqual(handler.wait(timeout: .now() + Self.timeout), .success, "The transition handler did not return.")
         }
 
-        try runOffMain {
+        try QueueTurns.waitForWorker(timeout: Self.timeout) {
             recording.start()
         }
 
-        XCTAssertEqual(handled.wait(timeout: .now()), .success, "The transition handler did not return.")
+        XCTAssertTrue(startSawHandlerReturn.value, "The transition handler waited for the in-flight start.")
     }
 
     /// Checks that the module calls ran on the thread of `start()`, one at a time, and that the proxy
     /// still serves later calls.
     private func assertCallsMadeInOrder(by proxy: SplunkAgent.SessionReplay, module: RecordingControlSpy) throws {
-        let thread = try XCTUnwrap(module.calls.first?.thread)
-        XCTAssertTrue(module.calls.allSatisfy { $0.thread === thread }, "A module call ran on another thread.")
+        let threadID = try XCTUnwrap(module.calls.first?.threadID)
+        XCTAssertTrue(module.calls.allSatisfy { $0.threadID == threadID }, "A module call ran on another thread.")
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
         try assertProxyStillServesCalls(proxy, module: module)
     }
@@ -324,20 +312,11 @@ extension SessionReplayProxyReentrancyTests {
     private func assertProxyStillServesCalls(_ proxy: SplunkAgent.SessionReplay, module: RecordingControlSpy) throws {
         let callsBefore = module.calls.count
 
-        try runOffMain { [recording = proxy.recording] in
+        try QueueTurns.waitForWorker(timeout: Self.timeout) { [recording = proxy.recording] in
             recording.stop()
         }
 
         XCTAssertEqual(module.calls.count, callsBefore + 1, "A later stop() did not reach the module.")
         XCTAssertTrue(proxy.recording.snapshot.isIdle, "A thread is still draining or calls are pending.")
-    }
-}
-
-
-/// A proxy call did not return within the timeout: a call waited for itself or for a thread that
-/// waited for it.
-private struct ProxyBlockedError: Error, CustomStringConvertible {
-    var description: String {
-        "The proxy call did not return within the timeout: a call waited for itself or for a thread that waited for it."
     }
 }

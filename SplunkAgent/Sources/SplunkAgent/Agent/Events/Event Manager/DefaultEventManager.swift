@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+internal import CiscoDiskStorage
 internal import CiscoLogger
 internal import CiscoSessionReplay
 import Foundation
@@ -110,13 +111,14 @@ class DefaultEventManager: AgentEventManager {
     // MARK: - Initialization
 
     required convenience init(with configuration: any AgentConfigurationProtocol, agent: SplunkRum) throws {
-        try self.init(with: configuration, agent: agent, registerTracerProviderGlobally: true)
+        try self.init(with: configuration, agent: agent, registerProvidersGlobally: true)
     }
 
     init(
         with configuration: any AgentConfigurationProtocol,
         agent: SplunkRum,
-        registerTracerProviderGlobally: Bool
+        registerProvidersGlobally: Bool,
+        replayDiskStorage: (any DiskStorage)? = nil
     ) throws {
         self.agent = agent
         self.configuration = configuration
@@ -130,7 +132,8 @@ class DefaultEventManager: AgentEventManager {
             endpoint: endpoint,
             configuration: configuration,
             agent: agent,
-            registerTracerProviderGlobally: registerTracerProviderGlobally
+            registerProvidersGlobally: registerProvidersGlobally,
+            replayDiskStorage: replayDiskStorage
         )
 
         storedLogEventProcessor = processors.logEventProcessor

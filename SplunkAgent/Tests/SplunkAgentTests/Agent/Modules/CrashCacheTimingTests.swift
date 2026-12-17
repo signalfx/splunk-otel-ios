@@ -21,7 +21,6 @@ limitations under the License.
     import XCTest
 
     @testable import SplunkAgent
-    @testable import SplunkCommon
     @_spi(SplunkInternal) @testable import SplunkCrashReports
 
     /// Checks that the crash reporter holds the session ID in the same main-thread turn that creates
@@ -32,23 +31,20 @@ limitations under the License.
     /// turn records. A report with no session ID is dropped at the next launch (`CrashReports.send`).
     final class CrashCacheTimingTests: XCTestCase {
 
-        private let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
-
-
         // MARK: - Compatibility mode
 
         /// Mirrors `SplunkRum.init`: `activate()` creates the session, then `customizeCrashReports()`
         /// registers the transition observer and calls `refreshCachedSessionId()` once.
-        func testCompatInstallCachesIdBeforeReturn() throws {
-            let session = makeSession(allowBackgroundSessionCreation: true, notificationCenter: NotificationCenter())
+        func testInstallCachesIdBeforeReturn() throws {
+            let session = makeCrashCacheSession(allowBackgroundSessionCreation: true, notificationCenter: NotificationCenter())
             session.activate()
             let sessionId = try XCTUnwrap(session.currentSessionId, "Compatibility mode creates the session at activation")
 
-            let crashReports = makeCrashReports(for: session)
+            let sharedState = SessionBackedSharedState(session: session)
+            defer { withExtendedLifetime(sharedState) {} }
+            let crashReports = makeCrashCacheReporter(sharedState: sharedState)
             let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            addTeardownBlock {
-                NotificationCenter.default.removeObserver(observer)
-            }
+            defer { NotificationCenter.default.removeObserver(observer) }
             crashReports.refreshCachedSessionId()
 
             // Still the installing main-thread turn, for example the rest of didFinishLaunching.
@@ -60,16 +56,16 @@ limitations under the License.
         }
 
         /// A rotation posts `.rotated`; a crash right after it must record the new session.
-        func testRotationCachesNewIdSameTurn() throws {
-            let session = makeSession(allowBackgroundSessionCreation: true, notificationCenter: .default)
+        func testRotationCachesIdSameTurn() throws {
+            let session = makeCrashCacheSession(allowBackgroundSessionCreation: true)
             session.activate()
             let previousId = try XCTUnwrap(session.currentSessionId)
 
-            let crashReports = makeCrashReports(for: session)
+            let sharedState = SessionBackedSharedState(session: session)
+            defer { withExtendedLifetime(sharedState) {} }
+            let crashReports = makeCrashCacheReporter(sharedState: sharedState)
             let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            addTeardownBlock {
-                NotificationCenter.default.removeObserver(observer)
-            }
+            defer { NotificationCenter.default.removeObserver(observer) }
             crashReports.refreshCachedSessionId()
             XCTAssertEqual(cachedSessionId(in: crashReports), previousId)
 
@@ -89,19 +85,19 @@ limitations under the License.
 
         /// Mirrors the first `didBecomeActiveNotification`: the agent's observer creates the session and
         /// posts `.created`, whose observer refreshes the crash cache.
-        func testForegroundAwareCreationCachesIdSameTurn() throws {
-            let session = makeSession(allowBackgroundSessionCreation: false, notificationCenter: .default)
-            let crashReports = makeCrashReports(for: session)
+        func testFirstSessionCachesIdSameTurn() throws {
+            let session = makeCrashCacheSession(allowBackgroundSessionCreation: false)
+            let sharedState = SessionBackedSharedState(session: session)
+            defer { withExtendedLifetime(sharedState) {} }
+            let crashReports = makeCrashCacheReporter(sharedState: sharedState)
             let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            addTeardownBlock {
-                NotificationCenter.default.removeObserver(observer)
-            }
+            defer { NotificationCenter.default.removeObserver(observer) }
 
             // Installed before the app became active: no session, and the cache holds no session ID.
             session.activate()
             XCTAssertNil(session.currentSessionId)
             crashReports.refreshCachedSessionId()
-            XCTAssertNotNil(customData(from: crashReports))
+            XCTAssertNotNil(decodeCrashCustomData(from: crashReports.reporter.customData))
             XCTAssertNil(cachedSessionId(in: crashReports))
 
             // The agent's didBecomeActive observer runs; later observers run in the same turn.
@@ -114,79 +110,6 @@ limitations under the License.
                 "The session was created in this turn, but the crash cache has no session ID yet; "
                     + "a crash in a later didBecomeActive observer is dropped at the next launch"
             )
-        }
-
-
-        // MARK: - Helpers
-
-        private func makeSession(allowBackgroundSessionCreation: Bool, notificationCenter: NotificationCenter) -> DefaultSession {
-            let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)
-
-            return DefaultSession(
-                sessionsModel: SessionsModel(storage: storage),
-                allowBackgroundSessionCreation: allowBackgroundSessionCreation,
-                notificationCenter: notificationCenter,
-                applicationActivity: { .inactive },
-                scheduleDeadline: { _, _ in nil }
-            )
-        }
-
-        private func makeCrashReports(for session: DefaultSession) -> CrashReports {
-            let crashReports = CrashReports()
-            crashReports.configureCrashReporter()
-
-            // Stands in for `initializeCrashReporter()`, which would enable a real crash handler.
-            crashReports.isCrashReportingEnabled = true
-            let sharedState = SessionBackedSharedState(session: session)
-            crashReports.sharedState = sharedState
-
-            // `CrashReports.sharedState` is unowned; keep the state alive for the whole test.
-            addTeardownBlock {
-                withExtendedLifetime(sharedState) {}
-            }
-
-            return crashReports
-        }
-
-        /// The session ID PLCrashReporter would write into a report now, or `nil`.
-        private func cachedSessionId(in crashReports: CrashReports) -> String? {
-            customData(from: crashReports)?[sessionIdKey]
-        }
-
-        private func customData(from crashReports: CrashReports) -> [String: String]? {
-            guard let data = crashReports.reporter.customData else {
-                return nil
-            }
-
-            return try? NSKeyedUnarchiver.unarchivedObject(
-                ofClasses: [NSDictionary.self, NSString.self],
-                from: data
-            ) as? [String: String]
-        }
-    }
-
-
-    // MARK: - Test Support
-
-    /// Reads the session ID from a real `DefaultSession`, as `DefaultSharedState` does.
-    ///
-    /// `@unchecked Sendable`: it stores only constants, and the `DefaultSession` it reads guards its
-    /// state on its access queue. Under Swift 6, a `Sendable` `DefaultSession` would remove the
-    /// escape hatch.
-    private final class SessionBackedSharedState: AgentSharedState, @unchecked Sendable {
-        private let session: DefaultSession
-        let agentVersion = "test"
-
-        init(session: DefaultSession) {
-            self.session = session
-        }
-
-        var sessionId: String {
-            session.currentSessionId ?? ""
-        }
-
-        func applicationState(for _: Date) -> String? {
-            nil
         }
     }
 

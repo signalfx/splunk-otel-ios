@@ -19,9 +19,9 @@ import Foundation
 
 /// A value shared by a test and the threads it starts.
 ///
-/// `@unchecked Sendable`: `lock` guards `storedValue`. Under Swift 6, a `Mutex` (once the minimum
-/// OS allows it) would remove the escape hatch.
-final class LockedValue<Value>: @unchecked Sendable {
+/// The lock guards the stored value, and the Sendable constraint lets callers safely use a copy
+/// after the lock is released. A Mutex can replace the unchecked conformance when the minimum OS supports it.
+final class LockedValue<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var storedValue: Value
 

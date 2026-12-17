@@ -37,7 +37,7 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
 
     struct Call {
         let kind: Kind
-        let thread: Thread
+        let threadID: UInt32
         let isMainThread: Bool
     }
 
@@ -46,6 +46,10 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
 
     /// How long each call stays in progress, in microseconds.
     private static let workDuration: useconds_t = 100
+
+    static var currentThreadID: UInt32 {
+        pthread_mach_thread_np(pthread_self())
+    }
 
 
     // MARK: - Private
@@ -134,7 +138,7 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
                 storedOverlaps += 1
             }
 
-            storedCalls.append(Call(kind: kind, thread: .current, isMainThread: Thread.isMainThread))
+            storedCalls.append(Call(kind: kind, threadID: Self.currentThreadID, isMainThread: Thread.isMainThread))
 
             switch kind {
             case .start:
