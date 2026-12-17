@@ -31,10 +31,17 @@ extension CrashReports {
         customDataCache.refreshSessionId()
     }
 
-    /// Lets the session observer refresh the cache without capturing the crash report module.
-    package func makeSessionIdRefreshHandler() -> @Sendable () -> Void {
-        { [weak customDataCache] in
-            customDataCache?.refreshSessionId()
+    /// Publishes the committed session ID before session persistence can call app code.
+    ///
+    /// The session invokes this under its queue. Only the reporter lock is taken here.
+    package func makeSessionIdPublisher() -> @Sendable (String?) -> Void {
+        { [weak reporter] id in
+            do {
+                try reporter?.publishCommittedSessionId(id)
+            }
+            catch {
+                CrashCustomDataCache.logPublicationFailure()
+            }
         }
     }
 }
@@ -42,11 +49,19 @@ extension CrashReports {
 
 /// Owns the reporter shared by synchronous setup, pending report handling and the custom data cache.
 ///
-/// The lock protects the reporter, enable flag and weak session provider. No caller gets the raw
-/// reporter. The crash handler reads the independent snapshot published by PLCrashReporter.
+/// The lock protects the reporter, cached fields, session ID source, weak provider and enable flag.
+/// The provider is called outside the lock because it can take the session queue. The crash handler
+/// reads the independent snapshot published by PLCrashReporter.
 final class CrashReporterHandle: @unchecked Sendable {
 
+    private enum SessionId {
+        case provider
+        case committed(String?)
+    }
+
     private let lock = NSLock()
+    private var fields: [String: String]
+    private var sessionIdSource = SessionId.provider
     private var reporter: SPLKPLCrashReporter?
     private weak var provider: (any AgentSharedState)?
     private var enabled = false
@@ -60,13 +75,12 @@ final class CrashReporterHandle: @unchecked Sendable {
         lock.withLock { reporter != nil }
     }
 
-    var sessionId: String? {
-        let state = lock.withLock { provider }
-        return state?.currentSessionId
-    }
-
     var customData: Data? {
         lock.withLock { reporter?.customData }
+    }
+
+    init(buildId: String?) {
+        fields = buildId.map { [CrashReportCustomDataKeys.buildId.rawValue: $0] } ?? [:]
     }
 
     func setSessionProvider(_ state: (any AgentSharedState)?) {
@@ -113,93 +127,163 @@ final class CrashReporterHandle: @unchecked Sendable {
         lock.withLock { _ = reporter?.purgePendingCrashReport() }
     }
 
-    func publish(_ fields: [String: String], onlyBeforeEnable: Bool = false) throws {
-        let data = try NSKeyedArchiver.archivedData(withRootObject: fields, requiringSecureCoding: false)
-        lock.withLock {
-            guard !onlyBeforeEnable || !enabled else {
+    func stageBeforeEnable() throws {
+        let fallbackId = fallbackSessionId()
+        try lock.withLock {
+            guard !enabled else {
                 return
             }
 
-            reporter?.customData = data
+            try publishLocked(fallbackId: fallbackId, skipEmpty: true)
         }
+    }
+
+    func refreshSessionId() throws {
+        let fallbackId = fallbackSessionId()
+        try lock.withLock {
+            guard enabled else {
+                return
+            }
+
+            try publishLocked(fallbackId: fallbackId)
+        }
+    }
+
+    func setScreenName(_ screenName: String) {
+        lock.withLock { fields[CrashReportCustomDataKeys.screenName.rawValue] = screenName }
+    }
+
+    func publishDeviceStats(battery: String, disk: String, memory: String) throws {
+        let fallbackId = fallbackSessionId()
+        try lock.withLock {
+            fields[CrashReportCustomDataKeys.battery.rawValue] = battery
+            fields[CrashReportCustomDataKeys.disk.rawValue] = disk
+            fields[CrashReportCustomDataKeys.memory.rawValue] = memory
+            try publishLocked(fallbackId: fallbackId)
+        }
+    }
+
+    func publishCommittedSessionId(_ id: String?) throws {
+        try lock.withLock {
+            sessionIdSource = .committed(id)
+            if enabled {
+                try publishLocked()
+            }
+        }
+    }
+
+    private func fallbackSessionId() -> String? {
+        let state = lock.withLock { () -> (any AgentSharedState)? in
+            guard case .provider = sessionIdSource else {
+                return nil
+            }
+
+            return provider
+        }
+
+        return state?.currentSessionId
+    }
+
+    private func publishLocked(fallbackId: String? = nil, skipEmpty: Bool = false) throws {
+        guard let reporter else {
+            return
+        }
+
+        var snapshot = fields
+        // A device sample can arrive after a transition. Only the session writer can
+        // replace the committed ID, including clearing it when the session ends.
+        switch sessionIdSource {
+        case .provider:
+            snapshot[CrashReportCustomDataKeys.sessionId.rawValue] = fallbackId
+
+        case let .committed(id):
+            snapshot[CrashReportCustomDataKeys.sessionId.rawValue] = id
+        }
+
+        guard !skipEmpty || !snapshot.isEmpty else {
+            return
+        }
+
+        reporter.customData = try NSKeyedArchiver.archivedData(withRootObject: snapshot, requiringSecureCoding: false)
     }
 }
 
 
-/// Combines metadata and the live session ID into a single crash reporter snapshot.
-#if compiler(>=6.0)
+/// Schedules metadata collection and publishes through the synchronized reporter handle.
+final class CrashCustomDataCache: Sendable {
+
     @MainActor
-#endif
-final class CrashCustomDataCache {
+    private static let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CrashReports")
 
     private let reporter: CrashReporterHandle
-    private var fields: [String: String]
-    private lazy var logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CrashReports")
 
-    nonisolated init(reporter: CrashReporterHandle, buildId: String?) {
+    init(reporter: CrashReporterHandle) {
         self.reporter = reporter
-        fields = buildId.map { [CrashReportCustomDataKeys.buildId.rawValue: $0] } ?? [:]
     }
 
-    nonisolated func refreshSessionId() {
+    func refreshSessionId() {
         guard reporter.isEnabled else {
             return
         }
 
-        guard Thread.isMainThread else {
+        if Thread.isMainThread {
+            publishSessionId()
+        }
+        else {
             DispatchQueue.main.async { [weak self] in
-                self?.publish()
+                self?.publishSessionId()
             }
-            return
-        }
-
-        #if compiler(>=6.0)
-            MainActor.assumeIsolated { publish() }
-        #else
-            // A checked main thread is sufficient on Swift 5.9, where assumeIsolated requires newer OS versions.
-            publish()
-        #endif
-    }
-
-    nonisolated func setScreenName(_ screenName: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.fields[CrashReportCustomDataKeys.screenName.rawValue] = screenName
         }
     }
 
-    nonisolated func collectDeviceStats(on queue: DispatchQueue) {
+    func setScreenName(_ screenName: String) {
+        DispatchQueue.main.async { [weak reporter] in
+            reporter?.setScreenName(screenName)
+        }
+    }
+
+    func collectDeviceStats(on queue: DispatchQueue) {
         queue.async { [weak self] in
-            let disk = CrashReportDeviceStats.freeDiskSpace
-            let memory = CrashReportDeviceStats.freeMemory
+            self?.sampleDeviceStats()
+        }
+    }
 
-            DispatchQueue.main.async { [weak self] in
-                guard let self else {
-                    return
-                }
+    /// Samples disk and memory on the device data queue.
+    ///
+    /// The battery read and publication run on main.
+    func sampleDeviceStats() {
+        let disk = CrashReportDeviceStats.freeDiskSpace
+        let memory = CrashReportDeviceStats.freeMemory
 
-                fields[CrashReportCustomDataKeys.battery.rawValue] = CrashReportDeviceStats.batteryLevel
-                fields[CrashReportCustomDataKeys.disk.rawValue] = disk
-                fields[CrashReportCustomDataKeys.memory.rawValue] = memory
-                publish()
+        DispatchQueue.main.async { [weak reporter] in
+            guard let reporter else {
+                return
+            }
+
+            let battery = CrashReportDeviceStats.batteryLevel
+            do {
+                try reporter.publishDeviceStats(battery: battery, disk: disk, memory: memory)
+            }
+            catch {
+                Self.logPublicationFailure()
             }
         }
     }
 
-    private func publish() {
-        // Read at publication so queued writes cannot restore a session that has ended or rotated.
-        fields[CrashReportCustomDataKeys.sessionId.rawValue] = reporter.sessionId
+    private func publishSessionId() {
         do {
-            try reporter.publish(fields)
+            try reporter.refreshSessionId()
         }
         catch {
+            Self.logPublicationFailure()
+        }
+    }
+
+    static func logPublicationFailure() {
+        DispatchQueue.main.async {
             logger.log(level: .warn) {
-                "Failed to add the device stats to the crash reports data."
+                "Failed to cache crash report metadata."
             }
         }
     }
 }
-
-#if compiler(<6.0)
-    /// All cache mutation and publication runs on the checked main thread or main queue.
-    extension CrashCustomDataCache: @unchecked Sendable {}
-#endif

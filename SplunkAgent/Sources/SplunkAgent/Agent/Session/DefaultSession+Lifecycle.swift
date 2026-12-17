@@ -51,6 +51,7 @@ extension DefaultSession {
             isLaunchCheckPending = true
 
             if waitsForInstall {
+                publishCrashSessionIdLocked(created.id)
                 resetNotifications.hold(.init(sessionId: created.id, previousSessionId: nil, transition: .created(created.id)))
             }
             else {

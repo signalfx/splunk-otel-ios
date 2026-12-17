@@ -24,26 +24,17 @@ limitations under the License.
     extension SplunkRum {
 
         /// Gives crash reporting its session provider before the native handler is enabled.
-        static func prepareCrashReportsForInstallation(_ module: any Module, sharedState: any AgentSharedState) {
-            (module as? SplunkCrashReports.CrashReports)?.sharedState = sharedState
-        }
-
-        /// Refreshes the session ID cached for a future crash report on every session transition.
-        ///
-        /// Returns the observer token. The agent keeps it and removes the observer when it is released.
-        static func observeSessionTransitions(for crashReportsModule: SplunkCrashReports.CrashReports) -> NSObjectProtocol {
-            let refreshSessionId = crashReportsModule.makeSessionIdRefreshHandler()
-            return NotificationCenter.default.addObserver(
-                forName: DefaultSession.sessionTransitionNotification,
-                object: nil,
-                queue: nil
-            ) { notification in
-                guard notification.object is SessionTransition else {
-                    return
-                }
-
-                refreshSessionId()
+        static func prepareCrashReportsForInstallation(
+            _ module: any Module,
+            sharedState: any AgentSharedState,
+            session: AgentSession?
+        ) {
+            guard let crashReports = module as? SplunkCrashReports.CrashReports else {
+                return
             }
+
+            crashReports.sharedState = sharedState
+            (session as? DefaultSession)?.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
         }
     }
 

@@ -28,27 +28,20 @@ limitations under the License.
 
         // MARK: - Tests
 
-        func testCacheFollowsTransitions() {
-            let sharedState = MockAgentSharedState(sessionId: "")
+        func testDeviceRefreshKeepsCommittedId() {
+            let sharedState = MockAgentSharedState(sessionId: "provider")
             defer { withExtendedLifetime(sharedState) {} }
             let crashReports = makeCrashCacheReporter(sharedState: sharedState)
+            let publish = crashReports.makeSessionIdPublisher()
 
-            let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(observer) }
+            publish("committed")
+            crashReports.refreshCachedSessionId()
+            XCTAssertEqual(cachedSessionId(in: crashReports), "committed")
 
-            let firstId = "0123456789abcdef0123456789abcdef"
-            sharedState.updateSessionId(firstId)
-            postSessionTransition(.created(firstId))
-            waitForCachedSessionId(firstId, in: crashReports)
-
-            let secondId = "fedcba9876543210fedcba9876543210"
-            sharedState.updateSessionId(secondId)
-            postSessionTransition(.rotated(previous: firstId, current: secondId))
-            waitForCachedSessionId(secondId, in: crashReports)
-
-            sharedState.updateSessionId("")
-            postSessionTransition(.ended(secondId))
-            waitForCachedSessionId(nil, in: crashReports)
+            publish(nil)
+            crashReports.refreshCachedSessionId()
+            XCTAssertNotNil(decodeCrashCustomData(from: crashReports.reporter.customData))
+            XCTAssertNil(cachedSessionId(in: crashReports))
         }
 
         /// A crash in the background grace period keeps its session: the cached ID is removed only
@@ -73,27 +66,15 @@ limitations under the License.
             let agent = try AgentTestBuilder.build(with: ConfigurationTestBuilder.buildDefault(), session: session)
             defer { withExtendedLifetime(agent) {} }
 
-            // The session posts transitions on its own center; relay them to the one the agent observes.
-            let relay = lifecycle.addObserver(
-                forName: DefaultSession.sessionTransitionNotification,
-                object: nil,
-                queue: nil
-            ) { notification in
-                NotificationCenter.default.post(name: notification.name, object: notification.object)
-            }
-            defer { lifecycle.removeObserver(relay) }
-
             let crashReports = makeCrashCacheReporter(sharedState: agent.sharedState)
-
-            let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(observer) }
+            session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
 
             // The first activation creates the session, which the crash reporter caches.
             activity.value = .active
             lifecycle.post(name: UIApplication.didBecomeActiveNotification, object: nil)
             let firstId = try XCTUnwrap(session.currentSessionId)
             XCTAssertEqual(firstId, "session-1")
-            waitForCachedSessionId(firstId, in: crashReports)
+            XCTAssertEqual(cachedSessionId(in: crashReports), firstId)
 
             // 600 s into the background the session is still current, so a refresh keeps its ID.
             lifecycle.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -107,7 +88,7 @@ limitations under the License.
             clock.advance(by: 301)
             scheduler.runDue(at: clock.now)
             XCTAssertNil(session.currentSessionId)
-            waitForCachedSessionId(nil, in: crashReports)
+            XCTAssertNil(cachedSessionId(in: crashReports))
         }
 
 
@@ -131,23 +112,6 @@ limitations under the License.
             changed.isInverted = true
             wait(for: [changed], timeout: 1)
             XCTAssertEqual(cachedSessionId(in: crashReports), sessionId, file: file, line: line)
-        }
-
-        /// Waits until the crash reporter's custom data holds the expected session ID, or none.
-        private func waitForCachedSessionId(_ sessionId: String?, in crashReports: CrashReports) {
-            let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
-            let reporter = crashReports.reporter
-            let cachedExpectation = expectation(
-                for: NSPredicate { _, _ in
-                    guard let customData = decodeCrashCustomData(from: reporter.customData) else {
-                        return false
-                    }
-
-                    return customData[sessionIdKey] == sessionId
-                },
-                evaluatedWith: crashReports
-            )
-            wait(for: [cachedExpectation], timeout: 2)
         }
     }
 

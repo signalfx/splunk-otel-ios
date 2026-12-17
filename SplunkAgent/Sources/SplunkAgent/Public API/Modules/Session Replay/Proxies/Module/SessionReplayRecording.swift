@@ -19,7 +19,6 @@ internal import CiscoLogger
 import Foundation
 internal import SplunkCommon
 
-
 /// Owns Replay recording requests and session transitions independently of the public proxy.
 ///
 /// Unchecked Sendable covers decisions, pending calls, drain ownership and test counts under
@@ -32,6 +31,11 @@ final class SessionReplayRecording: @unchecked Sendable {
         case start
         case stop
         case stopIfRecording
+    }
+
+    private struct PendingCall {
+        let call: ModuleCall
+        let requiresMainThread: Bool
     }
 
     struct Snapshot {
@@ -48,7 +52,7 @@ final class SessionReplayRecording: @unchecked Sendable {
     private let hasCurrentSession: @Sendable () -> Bool
     private let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "SessionReplay")
 
-    private var pendingCalls: [ModuleCall] = []
+    private var pendingCalls: [PendingCall] = []
     private var isDraining = false
     private var recordingRequested = false
     private var isStartHeld = false
@@ -94,7 +98,7 @@ final class SessionReplayRecording: @unchecked Sendable {
         changeRecording {
             recordingRequested = false
             isStartHeld = false
-            pendingCalls.append(.stop)
+            enqueueLocked(.stop)
         }
     }
 
@@ -106,8 +110,8 @@ final class SessionReplayRecording: @unchecked Sendable {
         case .ended:
             changeRecording {
                 // Replace queued starts with the held request so the end stop precedes the next start.
-                pendingCalls.removeAll { $0 == .start }
-                pendingCalls.append(.stopIfRecording)
+                pendingCalls.removeAll { $0.call == .start }
+                enqueueLocked(.stopIfRecording)
                 stoppedForSessionEnd = true
                 isStartHeld = recordingRequested
             }
@@ -132,7 +136,7 @@ final class SessionReplayRecording: @unchecked Sendable {
             guard isStartHeld else {
                 if stoppedForSessionEnd {
                     stoppedForSessionEnd = false
-                    pendingCalls.append(.stopIfRecording)
+                    enqueueLocked(.stopIfRecording)
                 }
 
                 return
@@ -156,10 +160,10 @@ final class SessionReplayRecording: @unchecked Sendable {
 
         if stoppedForSessionEnd {
             stoppedForSessionEnd = false
-            pendingCalls.append(.stopIfRecording)
+            enqueueLocked(.stopIfRecording)
         }
 
-        pendingCalls.append(.start)
+        enqueueLocked(.start)
     }
 
     /// Takes the recording lock before reading session state.
@@ -176,8 +180,30 @@ final class SessionReplayRecording: @unchecked Sendable {
         }
 
         isDraining = true
-        while !pendingCalls.isEmpty {
-            let call = pendingCalls.removeFirst()
+        drainLocked()
+    }
+
+    private func enqueueLocked(_ call: ModuleCall) {
+        pendingCalls.append(PendingCall(call: call, requiresMainThread: Thread.isMainThread))
+    }
+
+    private func resumeDrain() {
+        lock.lock()
+        defer { lock.unlock() }
+
+        drainLocked()
+    }
+
+    private func drainLocked() {
+        while let next = pendingCalls.first {
+            if next.requiresMainThread, !Thread.isMainThread {
+                // An SDK call can publish recording status synchronously. Preserve main-thread
+                // delivery for this request, keeping FIFO ownership across the asynchronous hop.
+                DispatchQueue.main.async { self.resumeDrain() }
+                return
+            }
+
+            let call = pendingCalls.removeFirst().call
 
             // An earlier SDK call can outlast the session that was present when start was queued.
             if call == .start, !hasSession {

@@ -259,13 +259,8 @@ extension SplunkRum {
             // Check if a crash ended the previous run of the app
             crashReportsModule?.reportCrashIfPresent()
 
-            if let crashReportsModule {
-                crashReportsSessionObserver = Self.observeSessionTransitions(for: crashReportsModule)
-
-                // Catch up with the current session and retry publication if the startup snapshot failed.
-                // The held transition is posted only after installation finishes.
-                crashReportsModule.refreshCachedSessionId()
-            }
+            // Retry startup publication if native enable could not stage the initial snapshot.
+            crashReportsModule?.refreshCachedSessionId()
         #endif
     }
 

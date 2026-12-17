@@ -67,7 +67,8 @@ public final class SessionReplayModuleObjC: NSObject {
     /// calling thread before returning. A held request starts when the next session starts.
     ///
     /// During a recording change, the request is queued and this method can return before
-    /// the module acts on it. The module processes queued requests in order after its current call.
+    /// the module acts on it. Queued requests run in order after the current module call.
+    /// Calls made on the main thread also take effect there.
     /// If the session ends while a start is queued, it is held until the next session
     /// unless a later stop cancels it.
     @objc
@@ -87,7 +88,8 @@ public final class SessionReplayModuleObjC: NSObject {
     /// calling thread before returning. This also cancels any held start request.
     ///
     /// During a recording change, the request is queued and this method can return before
-    /// the module acts on it. The module processes queued requests in order after its current call.
+    /// the module acts on it. Queued requests run in order after the current module call.
+    /// Calls made on the main thread also take effect there.
     @objc
     public func stop() {
         owner.agent.sessionReplay.stop()

@@ -33,8 +33,7 @@ limitations under the License.
 
         // MARK: - Compatibility mode
 
-        /// Mirrors `SplunkRum.init`: `activate()` creates the session, then `customizeCrashReports()`
-        /// registers the transition observer and calls `refreshCachedSessionId()` once.
+        /// Mirrors installation, which binds crash reporting after compatibility mode creates a session.
         func testInstallCachesIdBeforeReturn() throws {
             let session = makeCrashCacheSession(allowBackgroundSessionCreation: true, notificationCenter: NotificationCenter())
             session.activate()
@@ -43,9 +42,7 @@ limitations under the License.
             let sharedState = SessionBackedSharedState(session: session)
             defer { withExtendedLifetime(sharedState) {} }
             let crashReports = makeCrashCacheReporter(sharedState: sharedState)
-            let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(observer) }
-            crashReports.refreshCachedSessionId()
+            session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
 
             // Still the installing main-thread turn, for example the rest of didFinishLaunching.
             XCTAssertEqual(
@@ -64,9 +61,7 @@ limitations under the License.
             let sharedState = SessionBackedSharedState(session: session)
             defer { withExtendedLifetime(sharedState) {} }
             let crashReports = makeCrashCacheReporter(sharedState: sharedState)
-            let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(observer) }
-            crashReports.refreshCachedSessionId()
+            session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
             XCTAssertEqual(cachedSessionId(in: crashReports), previousId)
 
             session.rotateSession()
@@ -81,22 +76,51 @@ limitations under the License.
         }
 
 
+        /// Saving the new session can invoke app code before the public did-reset notification.
+        func testWorkerRotationCachesIdBeforeStorageReturns() throws {
+            let storage = PausingKeyValueStorage()
+            let session = DefaultSession(
+                sessionsModel: SessionsModel(storage: storage),
+                allowBackgroundSessionCreation: true,
+                notificationCenter: NotificationCenter(),
+                applicationActivity: { .active },
+                scheduleDeadline: { _, _ in nil }
+            )
+            session.activate()
+            let previousId = try XCTUnwrap(session.currentSessionId)
+            let sharedState = SessionBackedSharedState(session: session)
+            defer { withExtendedLifetime(sharedState) {} }
+            let crashReports = makeCrashCacheReporter(sharedState: sharedState)
+            session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
+
+            storage.pauseNextUpdate()
+            let worker = DispatchWorkItem { session.rotateSession() }
+            DispatchQueue.global().async(execute: worker)
+            defer {
+                storage.resumeUpdate()
+                XCTAssertEqual(worker.wait(timeout: .now() + 5), .success)
+            }
+
+            XCTAssertTrue(storage.waitUntilUpdatePaused())
+            let currentId = try XCTUnwrap(session.currentSessionId)
+            XCTAssertNotEqual(currentId, previousId)
+            XCTAssertEqual(cachedSessionId(in: crashReports), currentId)
+        }
+
+
         // MARK: - Foreground-aware mode
 
-        /// Mirrors the first `didBecomeActiveNotification`: the agent's observer creates the session and
-        /// posts `.created`, whose observer refreshes the crash cache.
+        /// The first activation creates a session and publishes its crash metadata in that turn.
         func testFirstSessionCachesIdSameTurn() throws {
             let session = makeCrashCacheSession(allowBackgroundSessionCreation: false)
             let sharedState = SessionBackedSharedState(session: session)
             defer { withExtendedLifetime(sharedState) {} }
             let crashReports = makeCrashCacheReporter(sharedState: sharedState)
-            let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(observer) }
+            session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
 
             // Installed before the app became active: no session, and the cache holds no session ID.
             session.activate()
             XCTAssertNil(session.currentSessionId)
-            crashReports.refreshCachedSessionId()
             XCTAssertNotNil(decodeCrashCustomData(from: crashReports.reporter.customData))
             XCTAssertNil(cachedSessionId(in: crashReports))
 

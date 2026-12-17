@@ -172,16 +172,38 @@ final class CrashReportsLifecycleTests: XCTestCase {
 
         let crashReports = makeCrashCacheReporter(sharedState: mockState)
 
-        let refresh = crashReports.makeSessionIdRefreshHandler()
+        let cache = crashReports.customDataCache
         let refreshExpectation = expectation(description: "Refreshed on a background queue")
         DispatchQueue.global(qos: .utility)
             .async {
-                refresh()
+                cache.refreshSessionId()
                 refreshExpectation.fulfill()
             }
         wait(for: [refreshExpectation], timeout: 2)
 
         waitForCachedSessionId("background-session-id", in: crashReports)
+    }
+
+    @MainActor
+    func testMainThreadRefreshFromCustomExecutorIsSynchronous() async throws {
+        guard #available(iOS 17.0, tvOS 17.0, macCatalyst 17.0, *) else {
+            throw XCTSkip("Custom executor test requires the ExecutorJob API.")
+        }
+
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
+        mockState.sessionId = "custom-executor-session"
+
+        let crashReports = makeCrashCacheReporter(sharedState: mockState)
+        let probe = MainBackedCrashCacheProbe()
+        let (isMainThread, customData) = await probe.refresh(
+            crashReports.customDataCache,
+            reporter: crashReports.reporter
+        )
+
+        XCTAssertTrue(isMainThread)
+        let fields = try decodeCrashCustomData(from: XCTUnwrap(customData))
+        XCTAssertEqual(fields?[CrashReportCustomDataKeys.sessionId.rawValue], "custom-executor-session")
     }
 
     func testQueuedRefreshOmitsEndedId() throws {
@@ -194,11 +216,11 @@ final class CrashReportsLifecycleTests: XCTestCase {
         let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
         XCTAssertEqual(readCrashCustomData(in: crashReports)?[sessionIdKey], "ended-session-id")
 
-        let refresh = crashReports.makeSessionIdRefreshHandler()
+        let cache = crashReports.customDataCache
         let enqueued = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .utility)
             .async {
-                refresh()
+                cache.refreshSessionId()
                 enqueued.signal()
             }
         XCTAssertEqual(enqueued.wait(timeout: .now() + 2), .success)
@@ -324,3 +346,32 @@ final class CrashReportsLifecycleTests: XCTestCase {
 }
 
 private func testUncaughtExceptionHandler(_: NSException) {}
+
+@available(iOS 17.0, tvOS 17.0, macCatalyst 17.0, *)
+private final class CrashCacheTestExecutor: SerialExecutor {
+
+    // The SerialExecutor requirement consumes ExecutorJob. Its other overloads are deprecated.
+    // swiftformat:disable:next noExplicitOwnership
+    func enqueue(_ job: consuming ExecutorJob) {
+        let unownedJob = UnownedJob(job)
+        DispatchQueue.main.async {
+            unownedJob.runSynchronously(on: self.asUnownedSerialExecutor())
+        }
+    }
+}
+
+@available(iOS 17.0, tvOS 17.0, macCatalyst 17.0, *)
+private actor MainBackedCrashCacheProbe {
+
+    private let executor = CrashCacheTestExecutor()
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor {
+        executor.asUnownedSerialExecutor()
+    }
+
+    func refresh(_ cache: CrashCustomDataCache, reporter: CrashReporterHandle) -> (Bool, Data?) {
+        let isMainThread = Thread.isMainThread
+        cache.refreshSessionId()
+        return (isMainThread, reporter.customData)
+    }
+}
