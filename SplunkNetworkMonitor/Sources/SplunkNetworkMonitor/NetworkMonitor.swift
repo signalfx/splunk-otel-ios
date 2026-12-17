@@ -143,8 +143,9 @@ public class NetworkMonitor {
 
             // Debounce by callback receipt time, even if the monitor queue is busy.
             let timestamp = dateProvider()
+            let radioType = update.connectionType == .cellular ? radioProvider.currentRadioType : nil
             queue.async { [weak self] in
-                self?.handlePathUpdate(update, timestamp: timestamp, generation: generation)
+                self?.handlePathUpdate(update, timestamp: timestamp, radioType: radioType, generation: generation)
             }
         }
         radioProvider.start { [weak self] in
@@ -207,7 +208,7 @@ public class NetworkMonitor {
         performOnQueue {}
     }
 
-    private func handlePathUpdate(_ update: NetworkPathUpdate, timestamp: Date, generation: Int) {
+    private func handlePathUpdate(_ update: NetworkPathUpdate, timestamp: Date, radioType: String?, generation: Int) {
         guard isDetecting, detectionGeneration == generation else {
             return
         }
@@ -215,7 +216,7 @@ public class NetworkMonitor {
         networkChangeEvent.timestamp = timestamp
         networkChangeEvent.isConnected = update.isConnected
         networkChangeEvent.connectionType = update.connectionType
-        networkChangeEvent.radioType = update.connectionType == .cellular ? radioProvider.currentRadioType : nil
+        networkChangeEvent.radioType = radioType
 
         if isInitialEvent {
             isInitialEvent = false
