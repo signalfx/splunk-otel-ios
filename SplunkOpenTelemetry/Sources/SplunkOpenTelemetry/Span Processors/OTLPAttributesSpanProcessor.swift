@@ -79,17 +79,13 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
         let selectedLogSessionId = OTLPLogToSpanExporter.selectedSessionId.flatMap { id in
             startedSpan.attributes[sessionKey] == .string(id) ? id : nil
         }
-        if let networkSession {
-            if let sessionId = networkSession.sessionId {
-                (activityTracker as? any SessionAttributedActivityTracker)?.trackActivity(at: startedSpan.startTime, sessionId: sessionId)
-            }
-        }
-        else if let selectedLogSessionId, !selectedLogSessionId.isEmpty,
+        let activitySessionId = networkSession == nil ? selectedLogSessionId : networkSession?.sessionId
+        if let activitySessionId, !activitySessionId.isEmpty,
             let tracker = activityTracker as? any SessionAttributedActivityTracker
         {
-            tracker.trackActivity(at: startedSpan.startTime, sessionId: selectedLogSessionId)
+            tracker.trackActivity(at: startedSpan.startTime, sessionId: activitySessionId)
         }
-        else if selectedLogSessionId?.isEmpty != true {
+        else if networkSession == nil, selectedLogSessionId?.isEmpty != true {
             activityTracker.trackActivity(at: startedSpan.startTime)
         }
 
