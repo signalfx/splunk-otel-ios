@@ -31,7 +31,6 @@ import XCTest
 ///
 /// Each test calls the proxy on another thread, so a hang fails the test instead of the test run.
 /// A serial queue stands in for the main thread, where the session posts its transitions.
-/// The proxy holds its recording control `unowned`, so each test keeps its spy alive until it ends.
 final class SessionReplayProxyReentrancyTests: XCTestCase {
 
     // MARK: - Static constants
@@ -48,8 +47,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
-        module.onNextCall(.start) {
-            _ = proxy.stop()
+        module.onNextCall(.start) { [weak recording = proxy.recording] in
+            recording?.stop()
         }
 
         try runOffMain {
@@ -58,7 +57,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
         XCTAssertEqual(module.kinds, [.start, .stop])
         XCTAssertFalse(module.isRecording)
-        XCTAssertFalse(proxy.recordingRequested)
+        XCTAssertFalse(proxy.recording.snapshot.recordingRequested)
         XCTAssertEqual(module.overlaps, 0, "The re-entrant call ran inside the module call.")
         try assertProxyStillServesCalls(proxy, module: module)
     }
@@ -67,8 +66,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
-        module.onNextCall(.stop) {
-            _ = proxy.start()
+        module.onNextCall(.stop) { [weak recording = proxy.recording] in
+            recording?.start()
         }
 
         try runOffMain {
@@ -77,26 +76,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
         XCTAssertEqual(module.kinds, [.stop, .start])
         XCTAssertTrue(module.isRecording)
-        XCTAssertTrue(proxy.recordingRequested)
-        XCTAssertEqual(module.overlaps, 0, "The re-entrant call ran inside the module call.")
-        try assertProxyStillServesCalls(proxy, module: module)
-    }
-
-    func testStopInsideCutRunsAfterCut() throws {
-        let module = RecordingControlSpy()
-        defer { withExtendedLifetime(module) {} }
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
-        _ = proxy.start()
-        module.onNextCall(.newDataChunk) {
-            _ = proxy.stop()
-        }
-
-        try runOffMain {
-            proxy.cutRecordingAtSessionRotation()
-        }
-
-        XCTAssertEqual(module.kinds, [.start, .newDataChunk, .stop])
-        XCTAssertFalse(module.isRecording)
+        XCTAssertTrue(proxy.recording.snapshot.recordingRequested)
         XCTAssertEqual(module.overlaps, 0, "The re-entrant call ran inside the module call.")
         try assertProxyStillServesCalls(proxy, module: module)
     }
@@ -109,37 +89,34 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         _ = proxy.start()
 
         hasSession.value = false
-        proxy.stopRecordingAtSessionEnd()
+        proxy.recording.handle(.ended("first"))
         module.resumeRecordingByItself()
 
         // The stop of the resumed recording posts a status change too.
-        module.onNextCall(.stop) {
-            _ = proxy.stop()
+        module.onNextCall(.stop) { [weak recording = proxy.recording] in
+            recording?.stop()
         }
 
         hasSession.value = true
         try runOffMain {
-            proxy.recordNewSession()
+            proxy.recording.handle(.created("second"))
         }
 
         // The held start was decided before the re-entrant stop, so it runs first, then the stop.
         XCTAssertEqual(module.kinds, [.start, .stop, .stop, .start, .stop])
         XCTAssertFalse(module.isRecording)
-        XCTAssertFalse(proxy.isStartHeld)
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
         try assertProxyStillServesCalls(proxy, module: module)
     }
 
 
     // MARK: - Module call waiting for the transition thread
 
-    /// A rotation handled on the main thread does not wait for a module call that waits for main.
+    /// Rotation leaves recording calls to the module's own lifecycle, even during an active drain.
     ///
-    /// The module's start, called off the main thread, waits until the main thread has handled a
-    /// rotation. The handler queues its cut and returns, and the cut runs after the start.
-    ///
-    /// The start waits with a timeout instead of `DispatchQueue.main.sync`, so a handler that waits
-    /// for the start fails the test instead of hanging the test run.
-    func testRotationOnMainWhileOffMainStartWaitsForMain() throws {
+    /// The off-main module start waits until main has handled a rotation. A timeout lets this test
+    /// fail if the handler waits for start to finish.
+    func testRotationDuringOffMainStartLeavesRecordingCallsUnchanged() throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
@@ -168,23 +145,10 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
         XCTAssertEqual(startReturned.wait(timeout: .now() + Self.timeout), .success, "start() did not return.")
         XCTAssertTrue(startSawHandledRotation.value, "The main thread waited for the module call in progress.")
-        XCTAssertEqual(module.kinds, [.start, .newDataChunk], "The queued cut did not run after the start.")
-        XCTAssertEqual(module.calls.map(\.isMainThread), [false, false], "The cut did not run on the thread of start().")
+        XCTAssertEqual(module.kinds, [.start], "Rotation queued a recording call.")
+        XCTAssertEqual(module.calls.map(\.isMainThread), [false])
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
         try assertProxyStillServesCalls(proxy, module: module)
-    }
-
-    func testRotationWhileStartWaitsForHandlerThread() throws {
-        let module = RecordingControlSpy()
-        defer { withExtendedLifetime(module) {} }
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
-
-        try runWhileStartWaitsForHandlerThread(of: proxy, module: module) {
-            proxy.cutRecordingAtSessionRotation()
-        }
-
-        XCTAssertEqual(module.kinds, [.start, .newDataChunk])
-        try assertCallsMadeInOrder(by: proxy, module: module)
     }
 
     func testEndAndCreationWhileStartWaitsForHandlerThread() throws {
@@ -195,15 +159,15 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
         try runWhileStartWaitsForHandlerThread(of: proxy, module: module) {
             hasSession.value = false
-            proxy.stopRecordingAtSessionEnd()
+            proxy.recording.handle(.ended("first"))
             hasSession.value = true
-            proxy.recordNewSession()
+            proxy.recording.handle(.created("second"))
         }
 
         // The creation queues a second stop, which is skipped: the stop at the end left the module stopped.
         XCTAssertEqual(module.kinds, [.start, .stop, .start])
         XCTAssertTrue(module.isRecording)
-        XCTAssertFalse(proxy.isStartHeld)
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
         try assertCallsMadeInOrder(by: proxy, module: module)
     }
 
@@ -226,9 +190,9 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         let mainStopReturned = DispatchSemaphore(value: 0)
         let startSawStopReturn = LockedValue(false)
         let callsWhenStopReturned = LockedValue(-1)
-        module.onNextCall(.start) {
+        module.onNextCall(.start) { [recording = proxy.recording] in
             DispatchQueue.main.async {
-                _ = proxy.stop()
+                recording.stop()
                 callsWhenStopReturned.value = module.calls.count
                 mainStopReturned.signal()
             }
@@ -250,7 +214,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         XCTAssertEqual(module.kinds, [.start, .stop], "The queued stop did not run after the start.")
         XCTAssertEqual(module.calls.map(\.isMainThread), [false, false], "The stop did not run on the thread of start().")
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
-        XCTAssertFalse(proxy.recordingRequested)
+        XCTAssertFalse(proxy.recording.snapshot.recordingRequested)
         try assertProxyStillServesCalls(proxy, module: module)
     }
 
@@ -288,7 +252,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         XCTAssertEqual(module.calls.map(\.isMainThread), [false, false, false], "A main-thread call did not run on the thread of start().")
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
         XCTAssertTrue(module.isRecording)
-        XCTAssertTrue(proxy.recordingRequested)
+        XCTAssertTrue(proxy.recording.snapshot.recordingRequested)
         try assertProxyStillServesCalls(proxy, module: module)
     }
 }
@@ -364,8 +328,7 @@ extension SessionReplayProxyReentrancyTests {
         }
 
         XCTAssertEqual(module.calls.count, callsBefore + 1, "A later stop() did not reach the module.")
-        XCTAssertFalse(proxy.isDrainingModuleCalls, "A thread still makes module calls.")
-        XCTAssertTrue(proxy.pendingModuleCalls.isEmpty, "Module calls are left in the queue.")
+        XCTAssertTrue(proxy.recording.snapshot.isIdle, "A thread is still draining or calls are pending.")
     }
 }
 

@@ -24,8 +24,6 @@ import XCTest
 /// While a session exists, the proxy calls the module on the caller's thread. A start requested
 /// while there is no session is held, and the main thread starts the module once when it handles
 /// the next session creation.
-///
-/// The proxy holds its recording control `unowned`, so each test keeps its spy alive until it ends.
 final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
     // MARK: - A session exists
@@ -98,7 +96,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         XCTAssertEqual(module.kinds, [.start, .stop], "The session end did not stop the module after start() started it.")
         XCTAssertFalse(module.calls[0].isMainThread)
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
-        XCTAssertTrue(proxy.isStartHeld, "The next session creation does not restart the requested recording.")
+        XCTAssertTrue(proxy.recording.snapshot.isStartHeld, "The next session creation does not restart the requested recording.")
 
         _ = proxy.stop()
     }
@@ -159,7 +157,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
         XCTAssertEqual(module.kinds, [.start], "The creation did not start the recording that start() requested.")
         XCTAssertEqual(module.calls.map(\.isMainThread), [true])
-        XCTAssertFalse(proxy.isStartHeld, "The start is still held after the creation.")
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld, "The start is still held after the creation.")
 
         _ = proxy.stop()
     }
@@ -179,7 +177,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         drainMainQueue()
 
         XCTAssertTrue(module.calls.isEmpty, "start() with no session called the module.")
-        XCTAssertTrue(proxy.isStartHeld)
+        XCTAssertTrue(proxy.recording.snapshot.isStartHeld)
 
         // The session posts its creation on the main thread.
         hasSession.value = true
@@ -187,7 +185,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
         XCTAssertEqual(module.kinds, [.start])
         XCTAssertEqual(module.calls.map(\.isMainThread), [true])
-        XCTAssertFalse(proxy.isStartHeld)
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
 
         Self.post(.created("session-a"))
         XCTAssertEqual(module.kinds, [.start], "A repeated creation started the module again.")
@@ -206,8 +204,8 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
             _ = proxy.stop()
         }
 
-        XCTAssertFalse(proxy.isStartHeld)
-        XCTAssertFalse(proxy.recordingRequested)
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
+        XCTAssertFalse(proxy.recording.snapshot.recordingRequested)
 
         hasSession.value = true
         Self.post(.created("session-a"))
@@ -246,7 +244,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         let session = Self.buildSession(allowBackgroundSessionCreation: false)
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { session.currentSessionId != nil }
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module, hasCurrentSession: session.replaySessionAvailability)
 
         runOffMainAsInstallation(of: session, startingWith: proxy)
         drainMainQueue()
@@ -263,7 +261,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         let session = Self.buildSession(allowBackgroundSessionCreation: true)
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { session.currentSessionId != nil }
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module, hasCurrentSession: session.replaySessionAvailability)
 
         runOffMainAsInstallation(of: session, startingWith: proxy)
         drainMainQueue()
@@ -313,12 +311,12 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         Self.post(.created("final"))
 
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
-        XCTAssertEqual(module.isRecording, proxy.recordingRequested, "The module does not follow the last request.")
-        XCTAssertFalse(proxy.isStartHeld)
+        XCTAssertEqual(module.isRecording, proxy.recording.snapshot.recordingRequested, "The module does not follow the last request.")
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
 
         // A start on the main thread comes from a held start. It never follows a start with no stop between.
-        let startsAndStops = module.calls.filter { $0.kind != .newDataChunk }
-        for (previous, call) in zip(startsAndStops, startsAndStops.dropFirst()) where call.kind == .start && call.isMainThread {
+        let calls = module.calls
+        for (previous, call) in zip(calls, calls.dropFirst()) where call.kind == .start && call.isMainThread {
             XCTAssertEqual(previous.kind, .stop, "A session creation started the module while it was started.")
         }
 
@@ -335,12 +333,12 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
         _ = proxy.start()
 
-        XCTAssertTrue(proxy.recordingRequested)
+        XCTAssertTrue(proxy.recording.snapshot.recordingRequested)
         XCTAssertEqual(module.kinds, [.start], "A main-thread start() must start the module before it returns.")
 
         _ = proxy.stop()
 
-        XCTAssertFalse(proxy.recordingRequested)
+        XCTAssertFalse(proxy.recording.snapshot.recordingRequested)
         XCTAssertEqual(module.kinds, [.start, .stop], "A main-thread stop() must stop the module before it returns.")
         XCTAssertEqual(module.calls.map(\.isMainThread), [true, true])
     }

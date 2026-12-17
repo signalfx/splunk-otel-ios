@@ -338,7 +338,7 @@ final class SessionReplayAPI10ModuleProxyTests: XCTestCase {
     // MARK: - Agent session lifecycle
 
     func testSessionRotation() {
-        let initialCount = moduleProxy.newSessionsCount
+        let initialCount = moduleProxy.recording.snapshot.linkedRotations
 
         // The proxy observes with `queue: nil`, so its handler runs on this thread before
         // `post` returns. No wait is needed, and none should be added: during a wait,
@@ -346,11 +346,11 @@ final class SessionReplayAPI10ModuleProxyTests: XCTestCase {
         postDidReset(newSessionId: Self.newSessionId, previousSessionId: Self.previousSessionId)
 
         // There should be processed one request to rotate session in module
-        XCTAssertEqual(moduleProxy.newSessionsCount, initialCount + 1)
+        XCTAssertEqual(moduleProxy.recording.snapshot.linkedRotations, initialCount + 1)
     }
 
     func testSessionCreationAndEndAreNotRotations() {
-        let initialCount = moduleProxy.newSessionsCount
+        let initialCount = moduleProxy.recording.snapshot.linkedRotations
 
         // A new session, or a rotation after the background timeout, names no previous session
         postDidReset(newSessionId: Self.newSessionId, previousSessionId: nil)
@@ -358,7 +358,7 @@ final class SessionReplayAPI10ModuleProxyTests: XCTestCase {
         // A session that ended without a replacement names no new session
         postDidReset(newSessionId: nil, previousSessionId: Self.previousSessionId)
 
-        XCTAssertEqual(moduleProxy.newSessionsCount, initialCount)
+        XCTAssertEqual(moduleProxy.recording.snapshot.linkedRotations, initialCount)
     }
 
 

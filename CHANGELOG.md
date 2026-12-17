@@ -26,7 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * After a rotation at the maximum session length, the did-reset notification's `userInfo` carries the previous session ID; other did-reset notifications have no `userInfo`. #775
 * Session state now exposes optional values (breaking change): `SessionState.id` is `String?`, and `start` and `lastActivity` are `Int64?`. `SplunkRum.getSessionId()` returns `String?`. Before installation and when the agent is sampled out, these values and `Session.metadata` are `nil`. Previously, the session ID was `no-op` in those cases. In Objective-C, `SPLKSessionState.sessionID` is nullable, and `start` and `lastActivity` return 0 when unavailable. Check the ID before using it in an Objective-C collection literal, which raises an exception if the value is `nil`. #786
 * Outside app termination, `Session.sessionId(for:)` no longer matches timestamps after a session's recorded end. During termination, the current session can still match later timestamps within its maximum-length window. #789
-* Session Replay splits an active recording when the session rotates to keep recordings aligned with their sessions. Recording changes requested by `start()` or `stop()` can take effect after the call returns if a recording change is already in progress. #772
+* Session Replay recording changes requested by `start()` or `stop()` can take effect after the call returns if a recording change is already in progress. #772
 * Crash reports without a stored session ID are now dropped (breaking change). Previously, they could be attributed to the session active when the report was sent. #772
 
 ### Fixed

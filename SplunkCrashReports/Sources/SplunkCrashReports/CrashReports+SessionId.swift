@@ -100,7 +100,8 @@ final class CrashReporterHandle: @unchecked Sendable {
         lock.withLock { _ = reporter?.purgePendingCrashReport() }
     }
 
-    func publish(_ data: Data) {
+    func publish(_ fields: [String: String]) throws {
+        let data = try NSKeyedArchiver.archivedData(withRootObject: fields, requiringSecureCoding: false)
         lock.withLock { reporter?.customData = data }
     }
 }
@@ -145,7 +146,6 @@ final class CrashCustomDataCache {
 
     nonisolated func collectDeviceStats(on queue: DispatchQueue) {
         queue.async { [weak self] in
-            let battery = CrashReportDeviceStats.batteryLevel
             let disk = CrashReportDeviceStats.freeDiskSpace
             let memory = CrashReportDeviceStats.freeMemory
 
@@ -154,7 +154,7 @@ final class CrashCustomDataCache {
                     return
                 }
 
-                fields[CrashReportCustomDataKeys.battery.rawValue] = battery
+                fields[CrashReportCustomDataKeys.battery.rawValue] = CrashReportDeviceStats.batteryLevel
                 fields[CrashReportCustomDataKeys.disk.rawValue] = disk
                 fields[CrashReportCustomDataKeys.memory.rawValue] = memory
                 publish()
@@ -192,8 +192,7 @@ final class CrashCustomDataCache {
         // Read at publication so queued writes cannot restore a session that has ended or rotated.
         fields[CrashReportCustomDataKeys.sessionId.rawValue] = reporter.sessionId
         do {
-            let data = try NSKeyedArchiver.archivedData(withRootObject: fields, requiringSecureCoding: false)
-            reporter.publish(data)
+            try reporter.publish(fields)
         }
         catch {
             logger.log(level: .warn) {

@@ -25,8 +25,8 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
 
     // MARK: - Private
 
-    private let accessQueue: DispatchQueue
-    private let accessQueueKey = DispatchSpecificKey<Void>()
+    /// The existing serial queue owns both the current record and the surrounding session transaction.
+    private let currentRecord: CurrentRecord
     let clock: () -> Date
     private let idGenerator: () -> String
     let applicationActivity: () -> ApplicationActivity
@@ -46,7 +46,13 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
     var lastDeadlineCallRun: Date?
 
     var sessionsModel: SessionsModel
-    private(set) var currentSession: SessionItem?
+
+
+    private(set) var currentSession: SessionItem? {
+        get { currentRecord.item }
+        set { currentRecord.item = newValue }
+    }
+
     private var lastActivity: Date?
     var isActivated = false
     var observedActiveBeforeActivation = false
@@ -127,7 +133,12 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
     // MARK: - Computed properties
 
     var currentSessionId: String? {
-        synchronized { currentSession?.id }
+        currentSession?.id
+    }
+
+    /// A synchronous reader for Replay that cannot access or retain the session manager.
+    var replaySessionAvailability: @Sendable () -> Bool {
+        { [weak currentRecord] in currentRecord?.item != nil }
     }
 
     var currentSessionItem: SessionItem? {
@@ -167,7 +178,7 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
     }
 
     private func trackActivity(at date: Date, expectedSessionId: String?) {
-        accessQueue.async { [weak self] in
+        currentRecord.queue.async { [weak self] in
             guard let self, let currentSession,
                 expectedSessionId == nil || expectedSessionId == currentSession.id
             else {
@@ -180,7 +191,7 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
     }
 
     func trackAcceptedTelemetry(forSessionId sessionId: String) {
-        accessQueue.async { [weak self] in
+        currentRecord.queue.async { [weak self] in
             // The pending state is cleared first, as sending the event produces telemetry itself.
             guard let self, let index = pendingSessionStarts.firstIndex(where: { $0.session.id == sessionId }) else {
                 return
@@ -228,9 +239,7 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
         self.applicationActivity = applicationActivity
         self.scheduleDeadline = scheduleDeadline
 
-        let queueName = PackageIdentifier.default(named: "sessionAccess")
-        accessQueue = DispatchQueue(label: queueName)
-        accessQueue.setSpecific(key: accessQueueKey, value: ())
+        currentRecord = CurrentRecord(queueName: PackageIdentifier.default(named: "sessionAccess"))
 
         closePersistedSession(at: clock())
         hookToAppLifecycle()
@@ -377,10 +386,6 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
 
     @discardableResult
     func synchronized<T>(_ block: () -> T) -> T {
-        if DispatchQueue.getSpecific(key: accessQueueKey) != nil {
-            return block()
-        }
-
-        return accessQueue.sync(execute: block)
+        currentRecord.synchronized(block)
     }
 }

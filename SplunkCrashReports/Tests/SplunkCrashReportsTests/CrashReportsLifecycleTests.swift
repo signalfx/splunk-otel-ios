@@ -266,8 +266,8 @@ final class CrashReportsLifecycleTests: XCTestCase {
         crashReports.isCrashReportingEnabled = true
         crashReports.sharedState = mockState
 
-        // Queues a device stats update and waits until it has sampled the stats while the previous
-        // session is current, so its write waits on the main queue.
+        // Let disk and memory sampling finish while the previous session is current.
+        // The battery sample and cache publication still wait on the main queue.
         crashReports.crashReportUpdateScreenName("Home")
         crashReports.deviceDataQueue.sync {}
 
@@ -295,6 +295,8 @@ final class CrashReportsLifecycleTests: XCTestCase {
         let cachedData = try XCTUnwrap(customData(from: crashReports))
         XCTAssertEqual(cachedData[sessionIdKey], "current-session-id", "The queued update restored the previous session ID")
         XCTAssertEqual(cachedData[CrashReportCustomDataKeys.screenName.rawValue], "Home")
+        XCTAssertNotNil(cachedData[CrashReportCustomDataKeys.disk.rawValue])
+        XCTAssertNotNil(cachedData[CrashReportCustomDataKeys.memory.rawValue])
     }
 
     func testSessionlessCrashSpanHasNoSessionId() throws {

@@ -27,12 +27,11 @@ final class EventsReplayChunkHeldStartTests: XCTestCase {
 
     // MARK: - Tests
 
-    /// The chunk is sent under the session that covered its start, and releases that session's held start,
-    /// not the current session's.
-    func testReplayChunkSentUnderCoveringSession() throws {
+    /// A chunk spanning a rotation is sent under the session that covered its start and releases that session's held start.
+    func testReplayChunkSpanningRotationUsesSessionAtStart() throws {
         let coveringSessionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let currentSessionId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        let boundary = Date()
+        let boundary = Date().addingTimeInterval(-30)
 
         // Building the event manager registers its tracer provider globally.
         let originalTracerProvider = OpenTelemetry.instance.tracerProvider
@@ -67,7 +66,11 @@ final class EventsReplayChunkHeldStartTests: XCTestCase {
         let eventManager = try XCTUnwrap(
             rotatedAgent.eventManager as? DefaultEventManager
         )
-        let startUnixMs = Int(boundary.addingTimeInterval(-10).timeIntervalSince1970 * 1_000)
+        let startUnixMs = Int(boundary.addingTimeInterval(-8).timeIntervalSince1970 * 1_000)
+        let metadata = CiscoSessionReplay.Metadata(startUnixMs: startUnixMs, endUnixMs: startUnixMs + 15_000)
+        let chunkEnd = Date(timeIntervalSince1970: Double(metadata.endUnixMs) / 1_000)
+        XCTAssertEqual(session.sessionId(for: metadata.timestamp), coveringSessionId)
+        XCTAssertEqual(session.sessionId(for: chunkEnd), currentSessionId)
 
         // In-memory stand-ins for the persistent index and the recording-event memory
         eventManager.sessionReplayIndexer = InMemoryEventIndexer()
@@ -80,7 +83,7 @@ final class EventsReplayChunkHeldStartTests: XCTestCase {
             evaluatedWith: eventManager
         )
 
-        module.publish(metadata: CiscoSessionReplay.Metadata(startUnixMs: startUnixMs, endUnixMs: startUnixMs + 1), data: Data([0x01]))
+        module.publish(metadata: metadata, data: Data([0x01]))
         wait(for: [processed], timeout: 5)
 
         let dataEvent = try XCTUnwrap(eventManager.sessionReplayProcessor.storedLastProcessedEvent as? SessionReplayDataEvent)

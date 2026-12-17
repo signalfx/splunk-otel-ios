@@ -24,10 +24,10 @@ limitations under the License.
     @testable import SplunkAgent
     @_spi(SplunkInternal) @testable import SplunkCrashReports
 
-    /// Checks what `customizeModules()` does for the crash reports module.
+    /// Checks how the agent prepares and customizes the crash reports module.
     final class CrashReportsCustomizationTests: XCTestCase {
 
-        private let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
+        private static let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
 
 
         // MARK: - Tests
@@ -46,7 +46,9 @@ limitations under the License.
                 rawConfiguration: nil,
                 moduleConfigurations: [CrashReportsConfiguration(isEnabled: false)],
                 for: CrashReportsOnlyModulesPool.self
-            )
+            ) { module in
+                SplunkRum.prepareCrashReportsForInstallation(module, sharedState: agent.sharedState)
+            }
             agent.modulesManager = modulesManager
 
             let crashReports = try XCTUnwrap(modulesManager.module(ofType: CrashReports.self))
@@ -63,21 +65,90 @@ limitations under the License.
         }
 
 
+        func testInstallSeedsSessionIdBeforeEnable() throws {
+            let agent = try AgentTestBuilder.buildDefault()
+            let sessionId = try XCTUnwrap(agent.currentSession.currentSessionId)
+
+            withExtendedLifetime(agent) {
+                Self.verifyPreEnableCache(sharedState: agent.sharedState, expectedSessionId: sessionId)
+            }
+        }
+
+        /// The fatal writer receives the session ID even if main cannot process a queued refresh.
+        @MainActor
+        func testOffMainInstallSeedsSessionIdBeforeEnable() {
+            let sessionId = "0123456789abcdef0123456789abcdef"
+            let sharedState = MockAgentSharedState(sessionId: sessionId)
+            let installed = DispatchSemaphore(value: 0)
+
+            DispatchQueue.global()
+                .async {
+                    defer { installed.signal() }
+
+                    XCTAssertFalse(Thread.isMainThread)
+                    Self.verifyPreEnableCache(sharedState: sharedState, expectedSessionId: sessionId)
+                }
+
+            XCTAssertEqual(installed.wait(timeout: .now() + 5), .success, "Crash reporter installation waited for main.")
+        }
+
+        func testInstallWithoutSessionLeavesIdAbsent() throws {
+            let configuration = try ConfigurationTestBuilder.buildDefault()
+            let agent = try AgentTestBuilder.build(with: configuration, session: NoOpSession())
+
+            withExtendedLifetime(agent) {
+                Self.verifyPreEnableCache(sharedState: agent.sharedState, expectedSessionId: nil)
+            }
+        }
+
+
         // MARK: - Helpers
+
+        private static func verifyPreEnableCache(sharedState: any AgentSharedState, expectedSessionId: String?) {
+            let previousHandler = NSGetUncaughtExceptionHandler()
+            NSSetUncaughtExceptionHandler(nil)
+            defer { NSSetUncaughtExceptionHandler(previousHandler) }
+
+            var enableCount = 0
+            let modulesManager = DefaultModulesManager(
+                rawConfiguration: nil,
+                moduleConfigurations: nil,
+                for: CrashReportsOnlyModulesPool.self
+            ) { module in
+                SplunkRum.prepareCrashReportsForInstallation(module, sharedState: sharedState)
+                guard let crashReports = module as? CrashReports else {
+                    return
+                }
+
+                crashReports.debuggerCheck = { false }
+                crashReports.enableCrashHandler = { [weak crashReports] in
+                    enableCount += 1
+                    let crashReports = try XCTUnwrap(crashReports)
+                    XCTAssertFalse(crashReports.isCrashReportingEnabled)
+
+                    let snapshot = crashData(of: crashReports)
+                    XCTAssertEqual(snapshot?[sessionIdKey], expectedSessionId, "The session ID must be cached before native enable.")
+                }
+            }
+
+            XCTAssertEqual(enableCount, 1)
+            XCTAssertEqual(modulesManager.module(ofType: CrashReports.self)?.isCrashReportingEnabled, true)
+        }
 
         /// The session ID PLCrashReporter would write into a report now, or `nil`.
         private func sessionIdInCrashData(of crashReports: CrashReports) -> String? {
+            Self.crashData(of: crashReports)?[Self.sessionIdKey]
+        }
+
+        private static func crashData(of crashReports: CrashReports) -> [String: String]? {
             guard let data = crashReports.reporter.customData else {
                 return nil
             }
 
-            let dictionary =
-                try? NSKeyedUnarchiver.unarchivedObject(
-                    ofClasses: [NSDictionary.self, NSString.self],
-                    from: data
-                ) as? [String: String]
-
-            return dictionary?[sessionIdKey]
+            return try? NSKeyedUnarchiver.unarchivedObject(
+                ofClasses: [NSDictionary.self, NSString.self],
+                from: data
+            ) as? [String: String]
         }
     }
 

@@ -181,9 +181,12 @@ typedef struct plcrash_log_writer {
      */
     _Atomic(plcrash_log_writer_custom_data_t *) custom_data;
 
+    /** Active custom-data serialization calls. Readers claim this before loading @a custom_data. */
+    atomic_uint custom_data_readers;
+
     /**
-     * The snapshot that @a custom_data held before the current one, kept alive until the next replacement.
-     * Only the setter and plcrash_log_writer_free() use it.
+     * The snapshot that @a custom_data held before the current one. Publishers keep it alive until
+     * the next publication admitted with no active readers. Only normal setters and cleanup access it.
      */
     plcrash_log_writer_custom_data_t *retired_custom_data;
 

@@ -16,78 +16,67 @@ limitations under the License.
 */
 
 internal import CiscoSessionReplay
-import Foundation
 
 extension SessionReplay {
 
-    // MARK: - Recording management
-
-    // An idle caller drains the module calls itself. During an active drain, any caller can
-    // queue its request and return, including a synchronous status observer on another thread.
-
+    /// Starts recording or holds the request until a session exists.
+    ///
+    /// An idle caller drains the module calls itself. During an active drain, any caller can
+    /// queue its request and return, including a synchronous status observer on another thread.
     @discardableResult
     func start() -> any SessionReplayModule {
-        changeRecording {
-            recordingRequested = true
-
-            guard hasCurrentSession() else {
-                // The handler of the next session creation starts the module.
-                isStartHeld = true
-
-                return
-            }
-
-            startModuleForCurrentSessionLocked()
-        }
-
+        recording.start()
         return self
     }
 
     @discardableResult
     func stop() -> any SessionReplayModule {
-        changeRecording {
-            recordingRequested = false
-            isStartHeld = false
-            pendingModuleCalls.append(.stop)
-        }
-
+        recording.stop()
         return self
     }
 }
 
 
-/// The module calls that drive a recording.
+/// Performs only recording operations.
 ///
-/// The proxy makes these calls through this protocol, so a test can observe them.
-protocol SessionReplayRecordingControl: AnyObject {
-
-    /// Calls the module's `start()`.
-    func startRecording()
-
-    /// Calls the module's `stop()`.
-    func stopRecording()
-
-    /// Calls the module's `startNewDataChunk()`.
-    func startNextDataChunk()
-
-    /// Whether the module records now.
-    var isRecording: Bool { get }
+/// The recording owner calls it from one drainer at a time.
+protocol SessionReplayRecordingControl: AnyObject, Sendable {
+    /// Returns whether the call was made, including the result of a conditional stop.
+    func perform(_ call: SessionReplayRecording.ModuleCall) -> Bool
 }
 
-extension CiscoSessionReplay.SessionReplay: SessionReplayRecordingControl {
-    func startRecording() {
-        start()
+
+/// Adapts the pinned Replay module without transferring its preferences or public proxy.
+///
+/// Unchecked Sendable covers the weak link, assigned only at initialization. One owner invokes
+/// these recording operations serially. Each invocation retains the module through the call.
+final class SessionReplayModuleRecordingControl: SessionReplayRecordingControl, @unchecked Sendable {
+    private weak var module: CiscoSessionReplay.SessionReplay?
+
+    init(module: CiscoSessionReplay.SessionReplay) {
+        self.module = module
     }
 
-    func stopRecording() {
-        stop()
-    }
+    func perform(_ call: SessionReplayRecording.ModuleCall) -> Bool {
+        guard let module else {
+            return false
+        }
 
-    func startNextDataChunk() {
-        startNewDataChunk()
-    }
+        switch call {
+        case .start:
+            module.start()
 
-    var isRecording: Bool {
-        state.isRecording
+        case .stop:
+            module.stop()
+
+        case .stopIfRecording:
+            guard module.state.isRecording else {
+                return false
+            }
+
+            module.stop()
+        }
+
+        return true
     }
 }

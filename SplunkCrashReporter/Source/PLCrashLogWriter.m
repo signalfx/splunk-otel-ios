@@ -40,6 +40,9 @@
 
 #import <stdatomic.h>
 
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_POINTER_LOCK_FREE == 2,
+               "Crash custom data requires lock-free reader counts and pointers");
+
 #if __has_include(<SplunkCrashReporter/PLCrashReport.h>)
 #import <SplunkCrashReporter/PLCrashReport.h>
 #else
@@ -300,6 +303,8 @@ plcrash_error_t plcrash_log_writer_init (plcrash_log_writer_t *writer,
 {
     /* Default to 0 */
     memset(writer, 0, sizeof(*writer));
+    atomic_init(&writer->custom_data, NULL);
+    atomic_init(&writer->custom_data_readers, 0);
 
     /* Initialize configuration */
     writer->symbol_strategy = symbol_strategy;
@@ -512,14 +517,12 @@ void plcrash_log_writer_set_exception (plcrash_log_writer_t *writer, NSException
  * writer on another thread therefore reads either the previous snapshot or the new one, never a partial one
  * and never none while the data is replaced.
  *
- * The crash writer suspends every other thread before it loads the snapshot, so a setter cannot run, and cannot
- * free that snapshot, while the crash writer reads it. Only if the crash writer cannot list the threads does a
- * setter keep running. For that case the replaced snapshot is not freed here: it is kept as the retired
- * snapshot, and the snapshot retired by the previous call is freed instead, so a crash writer that loaded the
- * snapshot just before one replacement still reads valid memory.
+ * A crash writer claims a read before it loads the snapshot. Once it has claimed the read, no later
+ * setter may publish. A setter already admitted before that claim may still publish once. It keeps
+ * the replaced snapshot in the retired slot, so the reader can finish with either allocation.
  *
- * @warning This function is not async safe, and must be called outside of a signal handler. Calls must not run
- * concurrently with each other or with plcrash_log_writer_free().
+ * @warning This function is not async safe. Call it outside signal handlers and serialize its calls
+ * for each writer, including retirement and cleanup.
  */
 void plcrash_log_writer_set_custom_data (plcrash_log_writer_t *writer, NSData *custom_data) {
     /* Build the new snapshot in full before it is published */
@@ -538,10 +541,16 @@ void plcrash_log_writer_set_custom_data (plcrash_log_writer_t *writer, NSData *c
         }
     }
 
-    /* Publish it, and retire the snapshot it replaces */
-    plcrash_log_writer_custom_data_t *replaced = atomic_exchange(&writer->custom_data, snapshot);
-    free(writer->retired_custom_data);
-    writer->retired_custom_data = replaced;
+    /* Keep the published and retired snapshots while a crash writer is using them. */
+    if (atomic_load(&writer->custom_data_readers) != 0) {
+        free(snapshot);
+        return;
+    }
+
+    /* A reader that claims after the check above may use the snapshot this setter replaces. */
+    plcrash_log_writer_custom_data_t *previous_retired = writer->retired_custom_data;
+    writer->retired_custom_data = atomic_exchange(&writer->custom_data, snapshot);
+    free(previous_retired);
 }
 
 /**
@@ -1425,7 +1434,8 @@ plcrash_error_t plcrash_log_writer_write (plcrash_log_writer_t *writer,
         plcrash_writer_write_signal(file, siginfo);
     }
 
-    /* Custom data: one atomic load of a complete snapshot. No lock and no allocation here. */
+    /* Claim the snapshot lifetime independently of the best-effort thread suspension. */
+    atomic_fetch_add(&writer->custom_data_readers, 1);
     plcrash_log_writer_custom_data_t *custom_data = atomic_load(&writer->custom_data);
     if (custom_data != NULL) {
         PLProtobufCBinaryData custom_data_value = {
@@ -1434,6 +1444,7 @@ plcrash_error_t plcrash_log_writer_write (plcrash_log_writer_t *writer,
         };
         plcrash_writer_pack(file, PLCRASH_PROTO_CUSTOM_DATA_ID, PLPROTOBUF_C_TYPE_BYTES, &custom_data_value);
     }
+    atomic_fetch_sub(&writer->custom_data_readers, 1);
     
     plcrash_async_symbol_cache_free(&findContext);
     

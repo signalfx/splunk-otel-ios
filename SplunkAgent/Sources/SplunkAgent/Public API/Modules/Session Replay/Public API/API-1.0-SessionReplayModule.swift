@@ -58,9 +58,8 @@ public protocol SessionReplayModule: ObservableObject {
     ///
     /// If the recording is already running, then it does nothing.
     ///
-    /// The agent sends recording data only for times when it has a session. Called while there is no
-    /// session, this method holds the request, and recording starts when the next session starts; until then
-    /// ``SessionReplayModuleState/isRecording`` is `false`.
+    /// If there is no session, the agent holds the start request until the next session.
+    /// Each recording chunk is attributed to the session that covers its start.
     ///
     /// If no recording change is in progress, the method asks the module to start on the
     /// calling thread before returning. A held request starts when the next session starts.
