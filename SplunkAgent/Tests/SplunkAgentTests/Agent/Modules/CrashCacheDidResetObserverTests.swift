@@ -21,7 +21,6 @@ limitations under the License.
     import XCTest
 
     @testable import SplunkAgent
-    @testable import SplunkCommon
     @_spi(SplunkInternal) @testable import SplunkCrashReports
 
     /// Checks the session ID a crash would record while app code observes a session change.
@@ -39,13 +38,14 @@ limitations under the License.
 
         /// Inside a did-reset observer of a rotation the new session is current, and a crash would be
         /// reported under it.
-        func testDidResetObserverSeesNewIdInCrashCache() throws {
-            let session = makeSession(allowBackgroundSessionCreation: true)
+        func testDidResetSeesRotatedId() throws {
+            let session = makeCrashCacheSession(allowBackgroundSessionCreation: true)
             session.activate()
             let previousId = try XCTUnwrap(session.currentSessionId)
 
-            let sharedState = DidResetSessionSharedState(session: session)
-            let crashReports = makeCrashReports(sharedState: sharedState)
+            let sharedState = SessionBackedSharedState(session: session)
+            defer { withExtendedLifetime(sharedState) {} }
+            let crashReports = makeCrashCacheReporter(sharedState: sharedState)
             let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
             defer { NotificationCenter.default.removeObserver(transitionObserver) }
             crashReports.refreshCachedSessionId()
@@ -63,10 +63,11 @@ limitations under the License.
 
         /// Inside a did-reset observer of the first session's creation the session exists, and a crash
         /// there records its ID.
-        func testDidResetObserverFirstSessionInCrashCache() throws {
-            let session = makeSession(allowBackgroundSessionCreation: false)
-            let sharedState = DidResetSessionSharedState(session: session)
-            let crashReports = makeCrashReports(sharedState: sharedState)
+        func testDidResetSeesFirstId() throws {
+            let session = makeCrashCacheSession(allowBackgroundSessionCreation: false)
+            let sharedState = SessionBackedSharedState(session: session)
+            defer { withExtendedLifetime(sharedState) {} }
+            let crashReports = makeCrashCacheReporter(sharedState: sharedState)
             let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
             defer { NotificationCenter.default.removeObserver(transitionObserver) }
 
@@ -84,28 +85,12 @@ limitations under the License.
             XCTAssertEqual(seen.value.cached, sessionId, "Inside a did-reset observer the crash cache holds the first session")
         }
 
-        /// Control: once the did-reset observers have run, the crash cache holds the new session.
-        func testCrashCacheHoldsNewSessionAfterRotation() {
-            let session = makeSession(allowBackgroundSessionCreation: true)
-            session.activate()
-
-            let sharedState = DidResetSessionSharedState(session: session)
-            let crashReports = makeCrashReports(sharedState: sharedState)
-            let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(transitionObserver) }
-            crashReports.refreshCachedSessionId()
-
-            session.rotateSession()
-
-            XCTAssertEqual(cachedSessionId(in: crashReports), session.currentSessionId)
-        }
-
 
         // MARK: - Helpers
 
         /// Registers a did-reset observer after the crash observer, as an app would after install.
         private func observeDidReset(
-            of sharedState: DidResetSessionSharedState,
+            of sharedState: SessionBackedSharedState,
             crashReports: CrashReports
         ) -> (SeenValues, any NSObjectProtocol) {
             let seen = SeenValues((current: nil, cached: nil))
@@ -120,82 +105,10 @@ limitations under the License.
                     return
                 }
 
-                seen.value = (current: currentId, cached: Self.cachedSessionId(from: reporter.customData))
+                seen.value = (current: currentId, cached: cachedSessionId(from: reporter.customData))
             }
 
             return (seen, observer)
-        }
-
-        private func makeSession(allowBackgroundSessionCreation: Bool) -> DefaultSession {
-            let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)
-
-            return DefaultSession(
-                sessionsModel: SessionsModel(storage: storage),
-                allowBackgroundSessionCreation: allowBackgroundSessionCreation,
-                notificationCenter: .default,
-                applicationActivity: { .inactive },
-                scheduleDeadline: { _, _ in nil }
-            )
-        }
-
-        private func makeCrashReports(sharedState: DidResetSessionSharedState) -> CrashReports {
-            let crashReports = CrashReports()
-            crashReports.configureCrashReporter()
-
-            // Stands in for `initializeCrashReporter()`, which would enable a real crash handler.
-            crashReports.isCrashReportingEnabled = true
-            crashReports.sharedState = sharedState
-
-            // `CrashReports.sharedState` is unowned; keep the state alive for the whole test.
-            addTeardownBlock {
-                withExtendedLifetime(sharedState) {}
-            }
-
-            return crashReports
-        }
-
-        private func cachedSessionId(in crashReports: CrashReports) -> String? {
-            Self.cachedSessionId(from: crashReports.reporter.customData)
-        }
-
-        /// The session ID PLCrashReporter would write into a report now, or `nil`.
-        private static func cachedSessionId(from data: Data?) -> String? {
-            guard let data else {
-                return nil
-            }
-
-            let dictionary =
-                try? NSKeyedUnarchiver.unarchivedObject(
-                    ofClasses: [NSDictionary.self, NSString.self],
-                    from: data
-                ) as? [String: String]
-
-            return dictionary?[CrashReportCustomDataKeys.sessionId.rawValue]
-        }
-    }
-
-
-    // MARK: - Test Support
-
-    /// Reads the session ID from a real `DefaultSession`, as `DefaultSharedState` does.
-    ///
-    /// `@unchecked Sendable`: it stores only constants, and the `DefaultSession` it reads guards its
-    /// state on its access queue. Under Swift 6, a `Sendable` `DefaultSession` would remove the
-    /// escape hatch.
-    private final class DidResetSessionSharedState: AgentSharedState, @unchecked Sendable {
-        private let session: DefaultSession
-        let agentVersion = "test"
-
-        init(session: DefaultSession) {
-            self.session = session
-        }
-
-        var sessionId: String {
-            session.currentSessionId ?? ""
-        }
-
-        func applicationState(for _: Date) -> String? {
-            nil
         }
     }
 

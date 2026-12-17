@@ -27,17 +27,15 @@ limitations under the License.
     /// Checks how the agent prepares and customizes the crash reports module.
     final class CrashReportsCustomizationTests: XCTestCase {
 
-        private static let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
-
-
         // MARK: - Tests
 
         /// A session exists when the agent connects the crash reports module.
         ///
         /// Its ID must be in the crash data when `customizeModules()` returns, because a crash in the rest
         /// of the installation would otherwise be reported with no session and dropped at the next launch.
-        func testCustomizeModulesStoresIdInCrashData() throws {
+        func testCustomizeModulesCachesId() throws {
             let agent = try AgentTestBuilder.buildDefault()
+            defer { withExtendedLifetime(agent) {} }
             let sessionId = try XCTUnwrap(agent.currentSession.currentSessionId, "The agent builder activates a session")
 
             // The configuration turns the module off, so that installation does not enable a real crash
@@ -53,19 +51,19 @@ limitations under the License.
 
             let crashReports = try XCTUnwrap(modulesManager.module(ofType: CrashReports.self))
             crashReports.isCrashReportingEnabled = true
-            XCTAssertNil(sessionIdInCrashData(of: crashReports), "The crash data held a session ID before customization")
+            XCTAssertNil(cachedSessionId(in: crashReports), "The crash data held a session ID before customization")
 
             agent.customizeModules()
 
             XCTAssertEqual(
-                sessionIdInCrashData(of: crashReports),
+                cachedSessionId(in: crashReports),
                 sessionId,
                 "A crash right after customizeModules() would not record the session"
             )
         }
 
 
-        func testInstallSeedsSessionIdBeforeEnable() throws {
+        func testInstallCachesIdBeforeEnable() throws {
             let agent = try AgentTestBuilder.buildDefault()
             let sessionId = try XCTUnwrap(agent.currentSession.currentSessionId)
 
@@ -76,7 +74,7 @@ limitations under the License.
 
         /// The fatal writer receives the session ID even if main cannot process a queued refresh.
         @MainActor
-        func testOffMainInstallSeedsSessionIdBeforeEnable() {
+        func testOffMainInstallCachesId() {
             let sessionId = "0123456789abcdef0123456789abcdef"
             let sharedState = MockAgentSharedState(sessionId: sessionId)
             let installed = DispatchSemaphore(value: 0)
@@ -92,7 +90,7 @@ limitations under the License.
             XCTAssertEqual(installed.wait(timeout: .now() + 5), .success, "Crash reporter installation waited for main.")
         }
 
-        func testInstallWithoutSessionLeavesIdAbsent() throws {
+        func testSessionlessInstallOmitsId() throws {
             let configuration = try ConfigurationTestBuilder.buildDefault()
             let agent = try AgentTestBuilder.build(with: configuration, session: NoOpSession())
 
@@ -126,29 +124,12 @@ limitations under the License.
                     let crashReports = try XCTUnwrap(crashReports)
                     XCTAssertFalse(crashReports.isCrashReportingEnabled)
 
-                    let snapshot = crashData(of: crashReports)
-                    XCTAssertEqual(snapshot?[sessionIdKey], expectedSessionId, "The session ID must be cached before native enable.")
+                    XCTAssertEqual(cachedSessionId(in: crashReports), expectedSessionId, "The session ID must be cached before native enable.")
                 }
             }
 
             XCTAssertEqual(enableCount, 1)
             XCTAssertEqual(modulesManager.module(ofType: CrashReports.self)?.isCrashReportingEnabled, true)
-        }
-
-        /// The session ID PLCrashReporter would write into a report now, or `nil`.
-        private func sessionIdInCrashData(of crashReports: CrashReports) -> String? {
-            Self.crashData(of: crashReports)?[Self.sessionIdKey]
-        }
-
-        private static func crashData(of crashReports: CrashReports) -> [String: String]? {
-            guard let data = crashReports.reporter.customData else {
-                return nil
-            }
-
-            return try? NSKeyedUnarchiver.unarchivedObject(
-                ofClasses: [NSDictionary.self, NSString.self],
-                from: data
-            ) as? [String: String]
         }
     }
 

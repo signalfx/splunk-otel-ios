@@ -35,7 +35,7 @@ final class CrashReporterEncodingTests: XCTestCase {
         XCTAssertNotEqual(processPath.last, 0)
     }
 
-    func testLiveReportCustomDataSetReplaceAndClear() throws {
+    func testLiveReportUsesLatestCustomData() throws {
         let configuration = SPLKPLCrashReporterConfig.defaultConfiguration()
         let reporter = try XCTUnwrap(SPLKPLCrashReporter(configuration: configuration))
         let expectedValues: [Data?] = [Data([0x00, 0x01]), Data([0x02, 0xFF, 0x03]), nil]

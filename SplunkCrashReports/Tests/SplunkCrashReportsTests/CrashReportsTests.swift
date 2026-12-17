@@ -17,20 +17,7 @@ limitations under the License.
 
 import XCTest
 
-@testable import SplunkCommon
 @testable import SplunkCrashReports
-
-// MARK: - Mock
-
-final class MockAgentSharedState: AgentSharedState, @unchecked Sendable {
-    var sessionId: String = "mock-session-id"
-    var sessionMetadata: String?
-    var agentVersion: String = "1.0.0"
-
-    func applicationState(for _: Date) -> String? {
-        "foreground"
-    }
-}
 
 // MARK: - Tests
 

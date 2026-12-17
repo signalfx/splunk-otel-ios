@@ -18,7 +18,6 @@ limitations under the License.
 import Foundation
 import XCTest
 
-@testable import SplunkCommon
 @_spi(SplunkInternal) @testable import SplunkCrashReports
 
 /// Tests for `initializeCrashReporter` and `crashReportUpdateScreenName` in `CrashReports.swift`,
@@ -92,7 +91,8 @@ final class CrashReportsLifecycleTests: XCTestCase {
 
     func testSharedStateSessionIdIsAccessible() {
         let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
         mockState.sessionId = "lifecycle-session-456"
 
         crashReports.sharedState = mockState
@@ -102,7 +102,8 @@ final class CrashReportsLifecycleTests: XCTestCase {
 
     func testSharedStateAgentVersionIsAccessible() {
         let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
         mockState.agentVersion = "2.5.0"
 
         crashReports.sharedState = mockState
@@ -112,7 +113,8 @@ final class CrashReportsLifecycleTests: XCTestCase {
 
     func testSharedStateApplicationStateReturnsValue() {
         let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
 
         crashReports.sharedState = mockState
 
@@ -126,50 +128,29 @@ final class CrashReportsLifecycleTests: XCTestCase {
         XCTAssertNil(crashReports.sharedState)
     }
 
-    func testDeviceStatsRemoveCachedIdOnEnd() {
-        let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+    func testDeviceStatsRemoveEndedId() {
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
         mockState.sessionId = "stale-session-id"
 
-        crashReports.configureCrashReporter()
-        crashReports.sharedState = mockState
+        let crashReports = makeCrashCacheReporter(sharedState: mockState, reportingEnabled: false)
         crashReports.crashReportUpdateScreenName("Home")
 
         let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
-        let cachedSessionExpectation = expectation(
-            for: NSPredicate { _, _ in
-                self.customData(from: crashReports)?[sessionIdKey] == "stale-session-id"
-            },
-            evaluatedWith: crashReports
-        )
-        wait(for: [cachedSessionExpectation], timeout: 2)
+        waitForCachedSessionId("stale-session-id", in: crashReports)
 
         mockState.sessionId = ""
         crashReports.crashReportUpdateScreenName("Home")
+        waitForCachedSessionId(nil, in: crashReports)
 
-        let removedSessionExpectation = expectation(
-            for: NSPredicate { _, _ in
-                guard let customData = self.customData(from: crashReports) else {
-                    return false
-                }
-
-                return customData[sessionIdKey] == nil
-            },
-            evaluatedWith: crashReports
-        )
-        wait(for: [removedSessionExpectation], timeout: 2)
-
-        XCTAssertNil(customData(from: crashReports)?[sessionIdKey])
+        XCTAssertNil(readCrashCustomData(in: crashReports)?[sessionIdKey])
     }
 
-    func testRefreshCachedIdFollowsSessionChanges() {
-        let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+    func testRefreshFollowsSessionChanges() {
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
 
-        // Stands in for `initializeCrashReporter()`, which would enable a real crash handler.
-        crashReports.configureCrashReporter()
-        crashReports.isCrashReportingEnabled = true
-        crashReports.sharedState = mockState
+        let crashReports = makeCrashCacheReporter(sharedState: mockState)
 
         mockState.sessionId = "first-session-id"
         crashReports.refreshCachedSessionId()
@@ -184,14 +165,12 @@ final class CrashReportsLifecycleTests: XCTestCase {
         waitForCachedSessionId(nil, in: crashReports)
     }
 
-    func testOffMainRefreshReachesCrashReporter() {
-        let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+    func testOffMainRefreshCachesId() {
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
         mockState.sessionId = "background-session-id"
 
-        crashReports.configureCrashReporter()
-        crashReports.isCrashReportingEnabled = true
-        crashReports.sharedState = mockState
+        let crashReports = makeCrashCacheReporter(sharedState: mockState)
 
         let refresh = crashReports.makeSessionIdRefreshHandler()
         let refreshExpectation = expectation(description: "Refreshed on a background queue")
@@ -205,17 +184,15 @@ final class CrashReportsLifecycleTests: XCTestCase {
         waitForCachedSessionId("background-session-id", in: crashReports)
     }
 
-    func testQueuedRefreshDoesNotRestoreEndedId() throws {
+    func testQueuedRefreshOmitsEndedId() throws {
         XCTAssertTrue(Thread.isMainThread)
-        let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
         mockState.sessionId = "ended-session-id"
-        crashReports.configureCrashReporter()
-        crashReports.isCrashReportingEnabled = true
-        crashReports.sharedState = mockState
+        let crashReports = makeCrashCacheReporter(sharedState: mockState)
         crashReports.refreshCachedSessionId()
         let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
-        XCTAssertEqual(customData(from: crashReports)?[sessionIdKey], "ended-session-id")
+        XCTAssertEqual(readCrashCustomData(in: crashReports)?[sessionIdKey], "ended-session-id")
 
         let refresh = crashReports.makeSessionIdRefreshHandler()
         let enqueued = DispatchSemaphore(value: 0)
@@ -228,22 +205,21 @@ final class CrashReportsLifecycleTests: XCTestCase {
 
         mockState.sessionId = ""
         crashReports.refreshCachedSessionId()
-        XCTAssertNil(try XCTUnwrap(customData(from: crashReports))[sessionIdKey])
+        XCTAssertNil(try XCTUnwrap(readCrashCustomData(in: crashReports))[sessionIdKey])
 
         let drained = expectation(description: "The queued refresh has run")
         DispatchQueue.main.async { drained.fulfill() }
         wait(for: [drained], timeout: 2)
-        XCTAssertNil(try XCTUnwrap(customData(from: crashReports))[sessionIdKey])
+        XCTAssertNil(try XCTUnwrap(readCrashCustomData(in: crashReports))[sessionIdKey])
     }
 
-    func testRefreshCachedIdNoWriteWhenCrashOff() {
-        let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+    func testDisabledRefreshWritesNothing() {
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
         mockState.sessionId = "unreported-session-id"
 
         // Configured but not enabled, as when the configuration turns crash reporting off.
-        crashReports.configureCrashReporter()
-        crashReports.sharedState = mockState
+        let crashReports = makeCrashCacheReporter(sharedState: mockState, reportingEnabled: false)
 
         crashReports.refreshCachedSessionId()
 
@@ -257,13 +233,11 @@ final class CrashReportsLifecycleTests: XCTestCase {
     }
 
     func testQueuedDeviceStatsKeepsNewId() throws {
-        let crashReports = CrashReports()
-        let mockState = MockLifecycleSharedState()
+        let mockState = MockAgentSharedState()
+        defer { withExtendedLifetime(mockState) {} }
         mockState.sessionId = "previous-session-id"
 
-        crashReports.configureCrashReporter()
-        crashReports.isCrashReportingEnabled = true
-        crashReports.sharedState = mockState
+        let crashReports = makeCrashCacheReporter(sharedState: mockState)
 
         // Let disk and memory sampling finish while the previous session is current.
         // The battery sample and cache publication still wait on the main queue.
@@ -273,12 +247,12 @@ final class CrashReportsLifecycleTests: XCTestCase {
         let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
         mockState.sessionId = "current-session-id"
         crashReports.refreshCachedSessionId()
-        XCTAssertEqual(customData(from: crashReports)?[sessionIdKey], "current-session-id")
+        XCTAssertEqual(readCrashCustomData(in: crashReports)?[sessionIdKey], "current-session-id")
 
         let batteryKey = CrashReportCustomDataKeys.battery.rawValue
         let statsExpectation = expectation(
             for: NSPredicate { _, _ in
-                self.customData(from: crashReports)?[batteryKey] != nil
+                readCrashCustomData(in: crashReports)?[batteryKey] != nil
             },
             evaluatedWith: crashReports
         )
@@ -291,7 +265,7 @@ final class CrashReportsLifecycleTests: XCTestCase {
         }
         wait(for: [drainExpectation], timeout: 2)
 
-        let cachedData = try XCTUnwrap(customData(from: crashReports))
+        let cachedData = try XCTUnwrap(readCrashCustomData(in: crashReports))
         XCTAssertEqual(cachedData[sessionIdKey], "current-session-id", "The queued update restored the previous session ID")
         XCTAssertEqual(cachedData[CrashReportCustomDataKeys.screenName.rawValue], "Home")
         XCTAssertNotNil(cachedData[CrashReportCustomDataKeys.disk.rawValue])
@@ -304,7 +278,7 @@ final class CrashReportsLifecycleTests: XCTestCase {
         _ = CrashReports()
             .send(
                 crashReport: [.screenName: "Home"],
-                sharedState: MockLifecycleSharedState(),
+                sharedState: MockAgentSharedState(),
                 timestamp: Date(),
                 tracerProvider: provider
             )
@@ -320,7 +294,7 @@ final class CrashReportsLifecycleTests: XCTestCase {
         _ = CrashReports()
             .send(
                 crashReport: [.sessionId: "fedcba9876543210fedcba9876543210"],
-                sharedState: MockLifecycleSharedState(),
+                sharedState: MockAgentSharedState(),
                 timestamp: Date(),
                 tracerProvider: provider
             )
@@ -337,7 +311,7 @@ final class CrashReportsLifecycleTests: XCTestCase {
         let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
         let cachedExpectation = expectation(
             for: NSPredicate { _, _ in
-                guard let customData = self.customData(from: crashReports) else {
+                guard let customData = readCrashCustomData(in: crashReports) else {
                     return false
                 }
 
@@ -347,30 +321,6 @@ final class CrashReportsLifecycleTests: XCTestCase {
         )
         wait(for: [cachedExpectation], timeout: 2)
     }
-
-    private func customData(from crashReports: CrashReports) -> [String: String]? {
-        guard let data = crashReports.reporter.customData else {
-            return nil
-        }
-
-        return try? NSKeyedUnarchiver.unarchivedObject(
-            ofClasses: [NSDictionary.self, NSString.self],
-            from: data
-        ) as? [String: String]
-    }
 }
 
 private func testUncaughtExceptionHandler(_: NSException) {}
-
-
-// MARK: - Test Support
-
-final class MockLifecycleSharedState: AgentSharedState, @unchecked Sendable {
-    var sessionId: String = "mock-session-id"
-    var sessionMetadata: String?
-    var agentVersion: String = "1.0.0"
-
-    func applicationState(for _: Date) -> String? {
-        "foreground"
-    }
-}

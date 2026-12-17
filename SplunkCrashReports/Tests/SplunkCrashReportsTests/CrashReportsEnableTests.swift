@@ -30,7 +30,7 @@ final class CrashReportsEnableTests: XCTestCase {
 
     /// `refreshCachedSessionId()` writes nothing until this flag is set, so a refactor that drops the
     /// write would leave the session ID in the crash report up to five seconds behind.
-    func testSuccessfulEnableSetsCrashReporting() {
+    func testSuccessfulEnableSetsFlag() {
         let previousHandler = NSGetUncaughtExceptionHandler()
         NSSetUncaughtExceptionHandler(nil)
 
@@ -61,7 +61,8 @@ final class CrashReportsEnableTests: XCTestCase {
         defer { NSSetUncaughtExceptionHandler(previousHandler) }
 
         let crashReports = CrashReports()
-        let sharedState = MockLifecycleSharedState()
+        let sharedState = MockAgentSharedState()
+        defer { withExtendedLifetime(sharedState) {} }
         crashReports.configureCrashReporter()
         crashReports.sharedState = sharedState
         crashReports.debuggerCheck = { false }
@@ -81,11 +82,7 @@ final class CrashReportsEnableTests: XCTestCase {
         sharedState.sessionId = "rotated-session-id"
         crashReports.refreshCachedSessionId()
         let refreshedData = try XCTUnwrap(crashReports.reporter.customData)
-        let fields =
-            try NSKeyedUnarchiver.unarchivedObject(
-                ofClasses: [NSDictionary.self, NSString.self],
-                from: refreshedData
-            ) as? [String: String]
+        let fields = try decodeCrashCustomData(from: refreshedData)
         XCTAssertEqual(fields?[CrashReportCustomDataKeys.sessionId.rawValue], sharedState.sessionId)
     }
 
@@ -106,7 +103,7 @@ final class CrashReportsEnableTests: XCTestCase {
         XCTAssertFalse(crashReports.isCrashReportingEnabled)
     }
 
-    func testAttachedDebuggerLeavesCrashReportingOff() {
+    func testDebuggerPreventsEnable() {
         let previousHandler = NSGetUncaughtExceptionHandler()
         NSSetUncaughtExceptionHandler(nil)
 
