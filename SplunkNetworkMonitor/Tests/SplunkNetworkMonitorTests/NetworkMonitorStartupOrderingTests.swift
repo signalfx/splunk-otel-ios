@@ -38,12 +38,13 @@ final class NetworkMonitorStartupOrderingTests: XCTestCase {
             scheduleRadioChange: { queue, work in
                 let deliverUpdates = DispatchWorkItem {
                     now.addTimeInterval(0.1)
-                    radioProvider.currentRadioType = "NR (5G Standalone)"
+                    radioProvider.currentRadioType = "HSDPA (3G)"
                     work()
                     now.addTimeInterval(0.01)
                     pathProvider.emit(NetworkPathUpdate(isConnected: true, connectionType: .wifi))
-                    // Processing time is only 1 ms after Wi-Fi receipt.
+                    // By processing time the subtype has changed, only 1 ms after Wi-Fi receipt.
                     now.addTimeInterval(0.001)
+                    radioProvider.currentRadioType = "NR (5G Standalone)"
                     updatesQueued.fulfill()
                 }
                 queue.async(execute: deliverUpdates)
@@ -61,7 +62,7 @@ final class NetworkMonitorStartupOrderingTests: XCTestCase {
         XCTAssertEqual(
             observations.values,
             [
-                NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "NR (5G Standalone)"),
+                NetworkObservation(isConnected: true, connectionType: .cellular, radioType: "HSDPA (3G)"),
                 NetworkObservation(isConnected: true, connectionType: .wifi, radioType: nil)
             ]
         )

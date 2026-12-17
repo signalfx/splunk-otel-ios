@@ -153,14 +153,7 @@ public class NetworkMonitor {
             }
 
             scheduleRadioChange(queue) { [weak self] in
-                guard let self else {
-                    return
-                }
-
-                let timestamp = dateProvider()
-                queue.async { [weak self] in
-                    self?.handleRadioChange(timestamp: timestamp, generation: generation)
-                }
+                self?.enqueueRadioChange(generation: generation)
             }
         }
 
@@ -249,13 +242,34 @@ public class NetworkMonitor {
         }
     }
 
-    private func handleRadioChange(timestamp: Date, generation: Int) {
+    private func enqueueRadioChange(generation: Int) {
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            // The production scheduler already runs here after stabilization.
+            let timestamp = dateProvider()
+            let radioType = radioProvider.currentRadioType
+            queue.async { [weak self] in
+                self?.handleRadioChange(timestamp: timestamp, radioType: radioType, generation: generation)
+            }
+        }
+        else {
+            // An injected scheduler may deliver from another queue.
+            queue.async { [weak self] in
+                guard let self else {
+                    return
+                }
+
+                handleRadioChange(timestamp: dateProvider(), radioType: radioProvider.currentRadioType, generation: generation)
+            }
+        }
+    }
+
+    private func handleRadioChange(timestamp: Date, radioType: String?, generation: Int) {
         guard isDetecting, detectionGeneration == generation, !isInitialEvent else {
             return
         }
 
         networkChangeEvent.timestamp = timestamp
-        networkChangeEvent.radioType = radioProvider.currentRadioType
+        networkChangeEvent.radioType = radioType
         sendNetworkChangeSpan()
     }
 }
