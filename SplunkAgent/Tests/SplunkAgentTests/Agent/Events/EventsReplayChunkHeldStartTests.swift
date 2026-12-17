@@ -17,7 +17,6 @@ limitations under the License.
 
 import CiscoSessionReplay
 import Foundation
-import OpenTelemetryApi
 import XCTest
 
 @testable import SplunkAgent
@@ -33,12 +32,6 @@ final class EventsReplayChunkHeldStartTests: XCTestCase {
         let currentSessionId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         let boundary = Date().addingTimeInterval(-30)
 
-        // Building the event manager registers its tracer provider globally.
-        let originalTracerProvider = OpenTelemetry.instance.tracerProvider
-        addTeardownBlock {
-            OpenTelemetry.registerTracerProvider(tracerProvider: originalTracerProvider)
-        }
-
         // The chunk starts in the session that ended at the boundary and is published after a rotation.
         let configuration = try ConfigurationTestBuilder.buildDefault()
         let session = CoveringAgentSession(
@@ -53,12 +46,13 @@ final class EventsReplayChunkHeldStartTests: XCTestCase {
             for: ReplayChunkTestModulesPool.self
         )
         rotatedAgent.modulesManager = modulesManager
-        rotatedAgent.eventManager = try DefaultEventManager(with: configuration, agent: rotatedAgent)
+        // Keep spans from other tests' agents out of this pipeline while checking which held start Replay releases.
+        rotatedAgent.eventManager = try DefaultEventManager(
+            with: configuration,
+            agent: rotatedAgent,
+            registerTracerProviderGlobally: false
+        )
         rotatedAgent.registerModulePublish()
-
-        // Spans that other tests' agents build on the global provider must not reach this pipeline: they
-        // would release their own session IDs here. Replay data releases its start without the provider.
-        OpenTelemetry.registerTracerProvider(tracerProvider: originalTracerProvider)
 
         let module = try XCTUnwrap(
             modulesManager.module(ofType: ReplayChunkTestModule.self)

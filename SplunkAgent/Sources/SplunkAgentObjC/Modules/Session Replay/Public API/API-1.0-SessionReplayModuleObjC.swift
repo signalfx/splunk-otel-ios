@@ -68,6 +68,8 @@ public final class SessionReplayModuleObjC: NSObject {
     ///
     /// During a recording change, the request is queued and this method can return before
     /// the module acts on it. The module processes queued requests in order after its current call.
+    /// If the session ends while a start is queued, it is held until the next session
+    /// unless a later stop cancels it.
     @objc
     public func start() {
         owner.agent.sessionReplay.start()

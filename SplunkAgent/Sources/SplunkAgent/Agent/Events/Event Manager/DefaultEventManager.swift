@@ -109,24 +109,28 @@ class DefaultEventManager: AgentEventManager {
 
     // MARK: - Initialization
 
-    required init(with configuration: any AgentConfigurationProtocol, agent: SplunkRum) throws {
+    required convenience init(with configuration: any AgentConfigurationProtocol, agent: SplunkRum) throws {
+        try self.init(with: configuration, agent: agent, registerTracerProviderGlobally: true)
+    }
+
+    init(
+        with configuration: any AgentConfigurationProtocol,
+        agent: SplunkRum,
+        registerTracerProviderGlobally: Bool
+    ) throws {
         self.agent = agent
         self.configuration = configuration
         sessionReplayIndexer = SessionReplayEventIndexer(named: "replay")
         sessionReplayMemorizer = SessionReplayEventMemorizer(named: "replay")
 
-        // Extract endpoint info if available
-        let traceUrl = configuration.endpoint?.traceEndpoint
-        let sessionReplayUrl = configuration.endpoint?.sessionReplayEndpoint
-        let accessToken = configuration.endpoint?.rumAccessToken
+        let endpoint = configuration.endpoint
 
         // Initialize processors (they will cache data if endpoint is nil)
         let processors = Self.createProcessors(
-            traceUrl: traceUrl,
-            sessionReplayUrl: sessionReplayUrl,
-            accessToken: accessToken,
+            endpoint: endpoint,
             configuration: configuration,
-            agent: agent
+            agent: agent,
+            registerTracerProviderGlobally: registerTracerProviderGlobally
         )
 
         storedLogEventProcessor = processors.logEventProcessor
@@ -134,7 +138,7 @@ class DefaultEventManager: AgentEventManager {
         storedTraceProcessor = processors.traceProcessor
 
         // Log the endpoint status
-        if let traceUrl {
+        if let traceUrl = endpoint?.traceEndpoint {
             logger.log(level: .info, isPrivate: false) {
                 "Using trace url: \(traceUrl)"
             }

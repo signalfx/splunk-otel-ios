@@ -56,6 +56,7 @@ public class CrashReports {
 
     let reporter: CrashReporterHandle
     let customDataCache: CrashCustomDataCache
+    private let buildId: String?
 
     /// Whether ``initializeCrashReporter()`` enabled PLCrashReporter.
     ///
@@ -86,8 +87,10 @@ public class CrashReports {
 
     public required init() {
         let reporter = CrashReporterHandle()
+        let buildId = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
         self.reporter = reporter
-        customDataCache = CrashCustomDataCache(reporter: reporter)
+        self.buildId = buildId
+        customDataCache = CrashCustomDataCache(reporter: reporter, buildId: buildId)
     }
 
     deinit {
@@ -190,6 +193,10 @@ public class CrashReports {
     /// Starts up crash reporter if enable is true and no debugger attached.
     public func initializeCrashReporter() -> Bool {
 
+        guard !reporter.isEnabled else {
+            return false
+        }
+
         guard reporter.isConfigured else {
             logger.log(level: .warn) {
                 "Could not enable crash reporter: Not Installed"
@@ -219,15 +226,15 @@ public class CrashReports {
             return false
         }
 
-        let buildId = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
-        seedCustomDataBeforeEnable(buildId: buildId)
+        seedCustomDataBeforeEnable()
 
         do {
             if let enableCrashHandler {
                 try enableCrashHandler()
+                isCrashReportingEnabled = true
             }
-            else {
-                try reporter.enable()
+            else if try !reporter.enable() {
+                return false
             }
         }
         catch {
@@ -237,8 +244,6 @@ public class CrashReports {
             return false
         }
 
-        customDataCache.setBuildId(buildId)
-        isCrashReportingEnabled = true
         DispatchQueue.main.async { [weak customDataCache, deviceDataQueue] in
             customDataCache?.collectDeviceStats(on: deviceDataQueue)
         }
@@ -251,7 +256,7 @@ public class CrashReports {
 
 
     /// Stages metadata that the native reporter copies before registering its fatal handlers.
-    private func seedCustomDataBeforeEnable(buildId: String?) {
+    private func seedCustomDataBeforeEnable() {
         var fields: [String: String] = [:]
         fields[CrashReportCustomDataKeys.buildId.rawValue] = buildId
         fields[CrashReportCustomDataKeys.sessionId.rawValue] = reporter.sessionId
@@ -261,7 +266,7 @@ public class CrashReports {
         }
 
         do {
-            try reporter.publish(fields)
+            try reporter.publish(fields, onlyBeforeEnable: true)
         }
         catch {
             logger.log(level: .warn) {
@@ -312,10 +317,10 @@ public class CrashReports {
     func send(
         crashReport: [CrashReportKeys: Any],
         sharedState: (any AgentSharedState)?,
-        timestamp: Date
+        timestamp: Date,
+        tracerProvider: (any TracerProvider)? = nil
     ) -> SpanId {
-        let tracer = OpenTelemetry.instance
-            .tracerProvider
+        let tracer = (tracerProvider ?? OpenTelemetry.instance.tracerProvider)
             .get(
                 instrumentationName: CrashReportConstants.instrumentationName,
                 instrumentationVersion: sharedState?.agentVersion

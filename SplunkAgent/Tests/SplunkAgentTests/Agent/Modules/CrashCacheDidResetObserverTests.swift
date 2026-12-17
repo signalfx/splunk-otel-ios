@@ -32,7 +32,7 @@ limitations under the License.
     /// crash, so a crash there records the new session.
     final class CrashCacheDidResetObserverTests: XCTestCase {
 
-        private let sessionIdKey = CrashReportCustomDataKeys.sessionId.rawValue
+        private typealias SeenValues = LockedValue<(current: String?, cached: String?)>
 
 
         // MARK: - Tests
@@ -44,38 +44,44 @@ limitations under the License.
             session.activate()
             let previousId = try XCTUnwrap(session.currentSessionId)
 
-            let crashReports = makeCrashReports(for: session)
-            observeTransitions(for: crashReports)
+            let sharedState = DidResetSessionSharedState(session: session)
+            let crashReports = makeCrashReports(sharedState: sharedState)
+            let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
+            defer { NotificationCenter.default.removeObserver(transitionObserver) }
             crashReports.refreshCachedSessionId()
             XCTAssertEqual(cachedSessionId(in: crashReports), previousId)
 
-            let seen = observeDidReset(of: session, crashReports: crashReports)
+            let (seen, didResetObserver) = observeDidReset(of: sharedState, crashReports: crashReports)
+            defer { NotificationCenter.default.removeObserver(didResetObserver) }
             session.rotateSession()
 
             let currentId = try XCTUnwrap(session.currentSessionId)
             XCTAssertNotEqual(currentId, previousId)
-            XCTAssertEqual(seen.current, currentId, "The did-reset observer ran with the new session current")
-            XCTAssertEqual(seen.cached, currentId, "Inside a did-reset observer the crash cache holds the new session")
+            XCTAssertEqual(seen.value.current, currentId, "The did-reset observer ran with the new session current")
+            XCTAssertEqual(seen.value.cached, currentId, "Inside a did-reset observer the crash cache holds the new session")
         }
 
         /// Inside a did-reset observer of the first session's creation the session exists, and a crash
         /// there records its ID.
         func testDidResetObserverFirstSessionInCrashCache() throws {
             let session = makeSession(allowBackgroundSessionCreation: false)
-            let crashReports = makeCrashReports(for: session)
-            observeTransitions(for: crashReports)
+            let sharedState = DidResetSessionSharedState(session: session)
+            let crashReports = makeCrashReports(sharedState: sharedState)
+            let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
+            defer { NotificationCenter.default.removeObserver(transitionObserver) }
 
             // Installed before the app became active: no session yet.
             session.activate()
             crashReports.refreshCachedSessionId()
             XCTAssertNil(cachedSessionId(in: crashReports))
 
-            let seen = observeDidReset(of: session, crashReports: crashReports)
+            let (seen, didResetObserver) = observeDidReset(of: sharedState, crashReports: crashReports)
+            defer { NotificationCenter.default.removeObserver(didResetObserver) }
             session.applicationDidBecomeActive()
 
             let sessionId = try XCTUnwrap(session.currentSessionId)
-            XCTAssertEqual(seen.current, sessionId, "The did-reset observer ran with the first session current")
-            XCTAssertEqual(seen.cached, sessionId, "Inside a did-reset observer the crash cache holds the first session")
+            XCTAssertEqual(seen.value.current, sessionId, "The did-reset observer ran with the first session current")
+            XCTAssertEqual(seen.value.cached, sessionId, "Inside a did-reset observer the crash cache holds the first session")
         }
 
         /// Control: once the did-reset observers have run, the crash cache holds the new session.
@@ -83,8 +89,10 @@ limitations under the License.
             let session = makeSession(allowBackgroundSessionCreation: true)
             session.activate()
 
-            let crashReports = makeCrashReports(for: session)
-            observeTransitions(for: crashReports)
+            let sharedState = DidResetSessionSharedState(session: session)
+            let crashReports = makeCrashReports(sharedState: sharedState)
+            let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
+            defer { NotificationCenter.default.removeObserver(transitionObserver) }
             crashReports.refreshCachedSessionId()
 
             session.rotateSession()
@@ -95,41 +103,27 @@ limitations under the License.
 
         // MARK: - Helpers
 
-        /// The values one did-reset observer saw when it ran.
-        private final class SeenValues {
-            var current: String?
-            var cached: String?
-        }
-
         /// Registers a did-reset observer after the crash observer, as an app would after install.
-        private func observeDidReset(of session: DefaultSession, crashReports: CrashReports) -> SeenValues {
-            let seen = SeenValues()
+        private func observeDidReset(
+            of sharedState: DidResetSessionSharedState,
+            crashReports: CrashReports
+        ) -> (SeenValues, any NSObjectProtocol) {
+            let seen = SeenValues((current: nil, cached: nil))
+            let reporter = crashReports.reporter
             let observer = NotificationCenter.default.addObserver(
                 forName: DefaultSession.sessionDidResetNotification,
                 object: nil,
                 queue: nil
-            ) { [weak self] notification in
-                guard let self, notification.object as? String == session.currentSessionId else {
+            ) { notification in
+                let currentId = sharedState.sessionId
+                guard !currentId.isEmpty, notification.object as? String == currentId else {
                     return
                 }
 
-                seen.current = session.currentSessionId
-                seen.cached = cachedSessionId(in: crashReports)
+                seen.value = (current: currentId, cached: Self.cachedSessionId(from: reporter.customData))
             }
 
-            addTeardownBlock {
-                NotificationCenter.default.removeObserver(observer)
-            }
-
-            return seen
-        }
-
-        private func observeTransitions(for crashReports: CrashReports) {
-            let observer = SplunkRum.observeSessionTransitions(for: crashReports)
-
-            addTeardownBlock {
-                NotificationCenter.default.removeObserver(observer)
-            }
+            return (seen, observer)
         }
 
         private func makeSession(allowBackgroundSessionCreation: Bool) -> DefaultSession {
@@ -144,13 +138,12 @@ limitations under the License.
             )
         }
 
-        private func makeCrashReports(for session: DefaultSession) -> CrashReports {
+        private func makeCrashReports(sharedState: DidResetSessionSharedState) -> CrashReports {
             let crashReports = CrashReports()
             crashReports.configureCrashReporter()
 
             // Stands in for `initializeCrashReporter()`, which would enable a real crash handler.
             crashReports.isCrashReportingEnabled = true
-            let sharedState = DidResetSessionSharedState(session: session)
             crashReports.sharedState = sharedState
 
             // `CrashReports.sharedState` is unowned; keep the state alive for the whole test.
@@ -161,9 +154,13 @@ limitations under the License.
             return crashReports
         }
 
-        /// The session ID PLCrashReporter would write into a report now, or `nil`.
         private func cachedSessionId(in crashReports: CrashReports) -> String? {
-            guard let data = crashReports.reporter.customData else {
+            Self.cachedSessionId(from: crashReports.reporter.customData)
+        }
+
+        /// The session ID PLCrashReporter would write into a report now, or `nil`.
+        private static func cachedSessionId(from data: Data?) -> String? {
+            guard let data else {
                 return nil
             }
 
@@ -173,7 +170,7 @@ limitations under the License.
                     from: data
                 ) as? [String: String]
 
-            return dictionary?[sessionIdKey]
+            return dictionary?[CrashReportCustomDataKeys.sessionId.rawValue]
         }
     }
 

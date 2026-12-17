@@ -193,11 +193,75 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
     }
 
 
+    func testQueuedStartWaitsWhenSessionEndsBeforeNotification() {
+        let module = RecordingControlSpy()
+        let hasSession = LockedValue(true)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
+
+        whileModuleStopIsInFlight(proxy.recording, module: module) {
+            _ = proxy.start()
+            // The live session can end before the main-thread notification reaches Replay.
+            hasSession.value = false
+        }
+
+        XCTAssertEqual(module.kinds, [.stop])
+        XCTAssertTrue(proxy.recording.snapshot.isStartHeld)
+
+        Self.post(.ended("first"))
+        hasSession.value = true
+        Self.post(.created("second"))
+
+        XCTAssertEqual(module.kinds, [.stop, .start])
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
+    }
+
+    func testEndAndCreationReplaceQueuedStart() {
+        let module = RecordingControlSpy()
+        let hasSession = LockedValue(true)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
+
+        whileModuleStopIsInFlight(proxy.recording, module: module) {
+            _ = proxy.start()
+            hasSession.value = false
+            Self.post(.ended("first"))
+            hasSession.value = true
+            Self.post(.created("second"))
+        }
+
+        XCTAssertEqual(module.kinds, [.stop, .start], "Only the start for the new session should run.")
+        XCTAssertTrue(module.isRecording)
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
+    }
+
+    func testStopCancelsQueuedStartAfterSessionEnds() {
+        let module = RecordingControlSpy()
+        let hasSession = LockedValue(true)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
+
+        whileModuleStopIsInFlight(proxy.recording, module: module) {
+            _ = proxy.start()
+            _ = proxy.stop()
+            hasSession.value = false
+        }
+
+        XCTAssertEqual(module.kinds, [.stop, .stop])
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
+
+        Self.post(.ended("first"))
+        hasSession.value = true
+        Self.post(.created("second"))
+
+        XCTAssertEqual(module.kinds, [.stop, .stop])
+        XCTAssertFalse(module.isRecording)
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
+    }
+
+
     func testProxyTeardownDuringTransitionRemovesObservers() {
         let module = RecordingControlSpy()
         let hasSession = LockedValue(false)
         var proxy: SplunkAgent.SessionReplay? = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
-        weak var releasedProxy = proxy
+        let releasedProxy = { [weak proxy] in proxy }
         _ = proxy?.start()
         hasSession.value = true
 
@@ -221,7 +285,7 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
         }
 
         proxy = nil
-        XCTAssertNil(releasedProxy)
+        XCTAssertNil(releasedProxy())
         hasSession.value = false
 
         // A remaining observer would queue a stop behind the in-flight start.
@@ -234,6 +298,35 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
 
 
     // MARK: - Test support
+
+    private func whileModuleStopIsInFlight(
+        _ recording: SessionReplayRecording,
+        module: RecordingControlSpy,
+        _ work: () -> Void
+    ) {
+        let entered = DispatchSemaphore(value: 0)
+        let finish = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        module.onNextCall(.stop) {
+            entered.signal()
+            _ = finish.wait(timeout: .now() + 5)
+        }
+        DispatchQueue.global()
+            .async {
+                recording.stop()
+                completed.signal()
+            }
+
+        guard entered.wait(timeout: .now() + 5) == .success else {
+            finish.signal()
+            XCTFail("The module stop did not enter.")
+            return
+        }
+
+        work()
+        finish.signal()
+        XCTAssertEqual(completed.wait(timeout: .now() + 5), .success)
+    }
 
     private static func post(_ transition: SessionTransition) {
         NotificationCenter.default.post(name: DefaultSession.sessionTransitionNotification, object: transition)

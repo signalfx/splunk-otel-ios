@@ -92,17 +92,18 @@ extension DefaultEventManager {
     }
 
     static func createProcessors(
-        traceUrl: URL?,
-        sessionReplayUrl: URL?,
-        accessToken: String?,
+        endpoint: EndpointConfiguration?,
         configuration: any AgentConfigurationProtocol,
-        agent: SplunkRum
+        agent: SplunkRum,
+        registerTracerProviderGlobally: Bool
     ) -> Processors {
         let resources = buildResources(configuration: configuration)
+        let traceUrl = endpoint?.traceEndpoint
+        let accessToken = endpoint?.rumAccessToken
 
         // Initialize session replay processor (operates in pending mode when endpoint is nil)
         let replayProcessor = OTLPSessionReplayEventProcessor(
-            with: sessionReplayUrl,
+            with: endpoint?.sessionReplayEndpoint,
             resources: resources,
             runtimeAttributes: agent.runtimeAttributes,
             globalAttributes: { agent.globalAttributes.getAll() },
@@ -121,6 +122,7 @@ extension DefaultEventManager {
             accessToken: accessToken,
             activityTracker: agent.currentSession,
             enforcesSessionPolicy: true,
+            registerTracerProviderGlobally: registerTracerProviderGlobally,
             didIntercept: { [weak agent] spans in
                 // Spans that survived interception are about to be exported, which makes
                 // them the telemetry that releases a held session start event.

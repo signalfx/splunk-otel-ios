@@ -16,7 +16,6 @@ limitations under the License.
 */
 
 import Foundation
-import OpenTelemetryApi
 import XCTest
 
 @testable import SplunkCommon
@@ -300,18 +299,14 @@ final class CrashReportsLifecycleTests: XCTestCase {
     }
 
     func testSessionlessCrashSpanHasNoSessionId() throws {
-        let previousProvider = OpenTelemetry.instance.tracerProvider
         let provider = RecordingTracerProvider(stampedSessionId: "0123456789abcdef0123456789abcdef")
-        OpenTelemetry.registerTracerProvider(tracerProvider: provider)
-        defer {
-            OpenTelemetry.registerTracerProvider(tracerProvider: previousProvider)
-        }
 
         _ = CrashReports()
             .send(
                 crashReport: [.screenName: "Home"],
                 sharedState: MockLifecycleSharedState(),
-                timestamp: Date()
+                timestamp: Date(),
+                tracerProvider: provider
             )
 
         let span = try XCTUnwrap(provider.tracer.spans.first)
@@ -320,18 +315,14 @@ final class CrashReportsLifecycleTests: XCTestCase {
     }
 
     func testCrashSpanKeepsCrashedSessionId() throws {
-        let previousProvider = OpenTelemetry.instance.tracerProvider
         let provider = RecordingTracerProvider(stampedSessionId: "0123456789abcdef0123456789abcdef")
-        OpenTelemetry.registerTracerProvider(tracerProvider: provider)
-        defer {
-            OpenTelemetry.registerTracerProvider(tracerProvider: previousProvider)
-        }
 
         _ = CrashReports()
             .send(
                 crashReport: [.sessionId: "fedcba9876543210fedcba9876543210"],
                 sharedState: MockLifecycleSharedState(),
-                timestamp: Date()
+                timestamp: Date(),
+                tracerProvider: provider
             )
 
         let span = try XCTUnwrap(provider.tracer.spans.first)

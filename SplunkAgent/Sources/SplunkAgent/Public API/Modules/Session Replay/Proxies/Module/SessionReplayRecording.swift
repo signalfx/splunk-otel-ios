@@ -105,6 +105,8 @@ final class SessionReplayRecording: @unchecked Sendable {
 
         case .ended:
             changeRecording {
+                // Replace queued starts with the held request so the end stop precedes the next start.
+                pendingCalls.removeAll { $0 == .start }
                 pendingCalls.append(.stopIfRecording)
                 stoppedForSessionEnd = true
                 isStartHeld = recordingRequested
@@ -176,6 +178,12 @@ final class SessionReplayRecording: @unchecked Sendable {
         isDraining = true
         while !pendingCalls.isEmpty {
             let call = pendingCalls.removeFirst()
+
+            // An earlier SDK call can outlast the session that was present when start was queued.
+            if call == .start, !hasSession {
+                isStartHeld = recordingRequested
+                continue
+            }
 
             lock.unlock()
             let madeCall = control.perform(call)

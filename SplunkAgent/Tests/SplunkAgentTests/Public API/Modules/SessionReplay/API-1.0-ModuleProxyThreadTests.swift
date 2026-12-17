@@ -31,7 +31,6 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
     func testOffMainStartStopUseCallerBeforeReturning() throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
 
         let callerThread = LockedValue<Thread?>(nil)
         let callsWhenStartReturned = LockedValue(-1)
@@ -40,6 +39,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
         DispatchQueue.global()
             .async {
+                let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
                 callerThread.value = Thread.current
                 _ = proxy.start()
                 callsWhenStartReturned.value = module.calls.count
@@ -62,38 +62,31 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let hasSession = LockedValue(true)
-        let mainThreadIsEnding = DispatchSemaphore(value: 0)
+        let mainThreadHandledEnd = DispatchSemaphore(value: 0)
+        let startSawEnd = LockedValue(false)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
 
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) {
-            guard !Thread.isMainThread else {
-                return hasSession.value
-            }
-
-            // The app thread has read the session. Before it calls the module, the main thread
-            // ends the session and posts `.ended`.
-            let existed = hasSession.value
+        module.onNextCall(.start) {
+            // Once start has reached the SDK, the end must queue behind it.
             DispatchQueue.main.async {
                 hasSession.value = false
-                mainThreadIsEnding.signal()
                 Self.post(.ended("session-a"))
+                mainThreadHandledEnd.signal()
             }
-            _ = mainThreadIsEnding.wait(timeout: .now() + 5)
-
-            return existed
+            startSawEnd.value = mainThreadHandledEnd.wait(timeout: .now() + 3) == .success
         }
 
         let started = expectation(description: "start() returned on the app thread")
         DispatchQueue.global()
-            .async {
-                _ = proxy.start()
+            .async { [recording = proxy.recording] in
+                recording.start()
                 started.fulfill()
             }
         wait(for: [started], timeout: 5)
         drainMainQueue()
 
-        // The stop runs on the main thread, or on the app thread if that thread was still calling the
-        // module when the main thread handled the end.
-        XCTAssertEqual(module.kinds, [.start, .stop], "The session end did not stop the module after start() started it.")
+        XCTAssertTrue(startSawEnd.value, "The end handler waited for the in-flight start.")
+        XCTAssertEqual(module.kinds, [.start, .stop], "The queued end did not stop the module after start.")
         XCTAssertFalse(module.calls[0].isMainThread)
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
         XCTAssertTrue(proxy.recording.snapshot.isStartHeld, "The next session creation does not restart the requested recording.")
@@ -107,8 +100,8 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
         // The session exists, and its `.created` is not posted yet, as after an off-main installation.
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
-        runOffMain {
-            _ = proxy.start()
+        runOffMain { [recording = proxy.recording] in
+            recording.start()
         }
 
         Self.post(.created("session-a"))
@@ -148,8 +141,8 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
         let started = expectation(description: "start() returned on the app thread")
         DispatchQueue.global()
-            .async {
-                _ = proxy.start()
+            .async { [recording = proxy.recording] in
+                recording.start()
                 started.fulfill()
             }
         wait(for: [started], timeout: 5)
@@ -171,8 +164,8 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         let hasSession = LockedValue(false)
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
 
-        runOffMain {
-            _ = proxy.start()
+        runOffMain { [recording = proxy.recording] in
+            recording.start()
         }
         drainMainQueue()
 
@@ -199,9 +192,9 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         let hasSession = LockedValue(false)
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
 
-        runOffMain {
-            _ = proxy.start()
-            _ = proxy.stop()
+        runOffMain { [recording = proxy.recording] in
+            recording.start()
+            recording.stop()
         }
 
         XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
@@ -222,8 +215,8 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         let group = DispatchGroup()
         for _ in 0 ..< 2 {
             DispatchQueue.global()
-                .async(group: group) {
-                    _ = proxy.start()
+                .async(group: group) { [recording = proxy.recording] in
+                    recording.start()
                 }
         }
         XCTAssertEqual(group.wait(timeout: .now() + 5), .success)
@@ -240,37 +233,11 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
     // MARK: - First session after an off-main installation
 
     func testOffMainFirstSessionStartsModuleOnceOnMain() {
-        // In foreground-aware mode, the session is created on the main queue, so the early start() is held.
-        let session = Self.buildSession(allowBackgroundSessionCreation: false)
-        let module = RecordingControlSpy()
-        defer { withExtendedLifetime(module) {} }
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module, hasCurrentSession: session.replaySessionAvailability)
-
-        runOffMainAsInstallation(of: session, startingWith: proxy)
-        drainMainQueue()
-
-        XCTAssertNotNil(session.currentSessionId)
-        XCTAssertEqual(module.kinds, [.start])
-        XCTAssertEqual(module.calls.map(\.isMainThread), [true])
-
-        _ = proxy.stop()
+        assertOffMainInstallationStartsOnce(allowsBackgroundSessionCreation: false, startsOnMain: true)
     }
 
     func testCompatOffMainFirstSessionStartsOnceOnCaller() {
-        // In compatibility mode, the session exists at once, and its `.created` comes later on the main queue.
-        let session = Self.buildSession(allowBackgroundSessionCreation: true)
-        let module = RecordingControlSpy()
-        defer { withExtendedLifetime(module) {} }
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module, hasCurrentSession: session.replaySessionAvailability)
-
-        runOffMainAsInstallation(of: session, startingWith: proxy)
-        drainMainQueue()
-
-        XCTAssertNotNil(session.currentSessionId)
-        XCTAssertEqual(module.kinds, [.start], "The first session's creation started the module a second time.")
-        XCTAssertEqual(module.calls.map(\.isMainThread), [false])
-
-        _ = proxy.stop()
+        assertOffMainInstallationStartsOnce(allowsBackgroundSessionCreation: true, startsOnMain: false)
     }
 
 
@@ -285,14 +252,14 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         let group = DispatchGroup()
         for worker in 0 ..< 4 {
             DispatchQueue.global()
-                .async(group: group) {
+                .async(group: group) { [recording = proxy.recording] in
                     for call in 0 ..< 250 {
                         // A fixed pattern per thread: two starts, then one stop.
                         if (call + worker) % 3 == 2 {
-                            _ = proxy.stop()
+                            recording.stop()
                         }
                         else {
-                            _ = proxy.start()
+                            recording.start()
                         }
                     }
                 }
@@ -310,15 +277,11 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
         hasSession.value = true
         Self.post(.created("final"))
 
+        let recording = proxy.recording.snapshot
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
-        XCTAssertEqual(module.isRecording, proxy.recording.snapshot.recordingRequested, "The module does not follow the last request.")
-        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
-
-        // A start on the main thread comes from a held start. It never follows a start with no stop between.
-        let calls = module.calls
-        for (previous, call) in zip(calls, calls.dropFirst()) where call.kind == .start && call.isMainThread {
-            XCTAssertEqual(previous.kind, .stop, "A session creation started the module while it was started.")
-        }
+        XCTAssertEqual(module.isRecording, recording.recordingRequested, "The module does not follow the last request.")
+        XCTAssertFalse(recording.isStartHeld)
+        XCTAssertTrue(recording.isIdle)
 
         _ = proxy.stop()
     }
@@ -363,7 +326,7 @@ extension SessionReplayAPI10ModuleProxyThreadTests {
     }
 
     /// Runs `work` on another thread while the main thread waits without running queued work.
-    private func runOffMain(_ work: @escaping () -> Void) {
+    private func runOffMain(_ work: @escaping @Sendable () -> Void) {
         let returned = DispatchSemaphore(value: 0)
         DispatchQueue.global()
             .async {
@@ -374,14 +337,37 @@ extension SessionReplayAPI10ModuleProxyThreadTests {
         XCTAssertEqual(returned.wait(timeout: .now() + 5), .success, "The call waited for the main thread.")
     }
 
-    /// Activates and releases the session as `SplunkRum.install` does off the main thread, then calls
-    /// `start()` as an app does right after installation.
-    private func runOffMainAsInstallation(of session: DefaultSession, startingWith proxy: SplunkAgent.SessionReplay) {
-        runOffMain {
-            session.activate(waitsForInstall: true)
-            session.releaseInitialSessionNotification()
-            session.startRefreshing()
-            _ = proxy.start()
-        }
+    /// Runs install and the public start on the worker that owns the session and proxy.
+    private func assertOffMainInstallationStartsOnce(allowsBackgroundSessionCreation: Bool, startsOnMain: Bool) {
+        let module = RecordingControlSpy()
+        let installed = DispatchSemaphore(value: 0)
+        let assertionsFinished = DispatchSemaphore(value: 0)
+        let workerFinished = DispatchSemaphore(value: 0)
+        let sessionExists = LockedValue(false)
+        DispatchQueue.global()
+            .async {
+                let session = Self.buildSession(allowBackgroundSessionCreation: allowsBackgroundSessionCreation)
+                let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module, hasCurrentSession: session.replaySessionAvailability)
+
+                session.activate(waitsForInstall: true)
+                session.releaseInitialSessionNotification()
+                session.startRefreshing()
+                _ = proxy.start()
+                installed.signal()
+
+                _ = assertionsFinished.wait(timeout: .now() + 10)
+                sessionExists.value = session.currentSessionId != nil
+                _ = proxy.stop()
+                workerFinished.signal()
+            }
+
+        XCTAssertEqual(installed.wait(timeout: .now() + 5), .success, "Installation waited for the main thread.")
+        drainMainQueue()
+        XCTAssertEqual(module.kinds, [.start], "The first session did not start recording exactly once.")
+        XCTAssertEqual(module.calls.map(\.isMainThread), [startsOnMain])
+
+        assertionsFinished.signal()
+        XCTAssertEqual(workerFinished.wait(timeout: .now() + 5), .success)
+        XCTAssertTrue(sessionExists.value)
     }
 }
