@@ -17,6 +17,7 @@ limitations under the License.
 
 import OpenTelemetryApi
 import OpenTelemetrySdk
+import SplunkCommon
 import XCTest
 
 @testable import SplunkAgent
@@ -51,12 +52,37 @@ final class NetworkRequestSessionTests: XCTestCase {
 
     // MARK: - Tests
 
+    func testRotationDuringSamplingKeepsStartingSession() throws {
+        let fixture = try makeFixture()
+        let firstId = fixture.session.currentSessionId
+        let method = "HEAD"
+        let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
+        let rotation = installSamplingAction(for: method, on: tracerProvider) { [session = fixture.session] attributes in
+            XCTAssertEqual(attributes[NetworkSpanAttributeKeys.sessionId], .string(firstId))
+            session.rotateSession()
+            return nil
+        }
+
+        let request = startHeldRequest(path: "/rotated-during-sampling", method: method, in: fixture)
+        let span = try XCTUnwrap(getCreationSpan(for: request.task))
+        XCTAssertTrue(rotation.didRun)
+        XCTAssertNotEqual(fixture.session.currentSessionId, firstId)
+
+        guard finish([request], in: fixture) else {
+            return
+        }
+
+        exportBufferedSpans(of: fixture)
+
+        try assertExportedSession(firstId, for: span.context.spanId, in: fixture)
+    }
+
     func testRotationDuringSpanStartKeepsTheStartingSession() throws {
         let fixture = try makeFixture()
         let firstId = fixture.session.currentSessionId
 
-        let rotation = SpanStartActionProcessor {
-            fixture.session.rotateSession()
+        let rotation = SpanStartActionProcessor { [session = fixture.session] in
+            session.rotateSession()
         }
         let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
         tracerProvider.addSpanProcessor(rotation)
@@ -75,11 +101,30 @@ final class NetworkRequestSessionTests: XCTestCase {
         XCTAssertEqual(exported.count, 1)
         XCTAssertEqual(exported.first?.attributes[NetworkSpanAttributeKeys.sessionId], .string(firstId))
     }
+}
 
+extension NetworkRequestSessionTests {
 
     // MARK: - Fixture
 
-    private func makeFixture() throws -> NetworkSessionFixture {
+    func installSamplingAction(
+        for method: String,
+        on tracerProvider: TracerProviderSdk,
+        action: @escaping ([String: AttributeValue]) -> (any Decision)?
+    ) -> SpanSamplingActionSampler {
+        let original = tracerProvider.getActiveSampler()
+        let sampler = SpanSamplingActionSampler(
+            delegate: original,
+            spanName: NetworkInstrumentationConstants.httpSpanNamePrefix + method,
+            action: action
+        )
+        tracerProvider.updateActiveSampler(sampler)
+        addTeardownBlock { tracerProvider.updateActiveSampler(original) }
+
+        return sampler
+    }
+
+    func makeFixture() throws -> NetworkSessionFixture {
         let originalTracerProvider = OpenTelemetry.instance.tracerProvider
 
         let session = DefaultSession(
@@ -138,15 +183,17 @@ final class NetworkRequestSessionTests: XCTestCase {
 
     // MARK: - Requests
 
-    /// Starts a GET request and returns once it is loading.
+    /// Starts a request and returns once it is loading.
     ///
     /// The response is held until ``finish(_:in:)``.
-    private func startHeldRequest(path: String, in fixture: NetworkSessionFixture) -> HeldRequest {
+    func startHeldRequest(path: String, method: String = "GET", in fixture: NetworkSessionFixture) -> HeldRequest {
         let url = HeldResponseURLProtocol.url(path: path)
         let loadingStarted = HeldResponseURLProtocol.expectLoadingStarted(for: url, in: self)
         let completed = expectation(description: "Request \(path) completed")
 
-        let task = fixture.urlSession.dataTask(with: url) { _, _, _ in
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        let task = fixture.urlSession.dataTask(with: request) { _, _, _ in
             completed.fulfill()
         }
         task.resume()
@@ -157,7 +204,14 @@ final class NetworkRequestSessionTests: XCTestCase {
     }
 
     /// Delivers the held responses and waits for each request's span to reach the batch.
-    private func finish(_ requests: [HeldRequest], in fixture: NetworkSessionFixture) -> Bool {
+    func finish(_ requests: [HeldRequest], in fixture: NetworkSessionFixture) -> Bool {
+        let spanIds = requests.compactMap { getCreationSpan(for: $0.task)?.context.spanId }
+        guard spanIds.count == requests.count else {
+            XCTFail("A held request did not have a span")
+
+            return false
+        }
+
         for request in requests {
             guard HeldResponseURLProtocol.releaseResponse(for: request.url) else {
                 XCTFail("No held response for \(request.url.path)")
@@ -179,9 +233,7 @@ final class NetworkRequestSessionTests: XCTestCase {
             predicate: NSPredicate { _, _ in
                 let spans = fixture.endedSpans.spans
 
-                return requests.allSatisfy { request in
-                    spans.contains { $0.attributes[SemanticConventions.Url.full.rawValue] == .string(request.url.absoluteString) }
-                }
+                return spanIds.allSatisfy { id in spans.contains { $0.spanId == id } }
             },
             object: nil
         )
@@ -195,7 +247,7 @@ final class NetworkRequestSessionTests: XCTestCase {
     // MARK: - Export
 
     /// Drains the in-memory batch through the session policy into the recording exporter.
-    private func exportBufferedSpans(of fixture: NetworkSessionFixture) {
+    func exportBufferedSpans(of fixture: NetworkSessionFixture) {
         let drained = expectation(description: "Buffered spans drained")
         fixture.traceProcessor.persistBufferedSpans(timeout: 5) { succeeded in
             XCTAssertTrue(succeeded, "The trace batch could not be drained.")
@@ -205,17 +257,30 @@ final class NetworkRequestSessionTests: XCTestCase {
         wait(for: [drained], timeout: 10)
     }
 
-    private func exportedSpans(for url: URL, in fixture: NetworkSessionFixture) -> [SpanData] {
+    func exportedSpans(for url: URL, in fixture: NetworkSessionFixture) -> [SpanData] {
         fixture.exporter.spans.filter { span in
             span.attributes[SemanticConventions.Url.full.rawValue] == .string(url.absoluteString)
         }
+    }
+
+    func assertExportedSession(
+        _ sessionId: String,
+        for spanId: SpanId,
+        in fixture: NetworkSessionFixture,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let exported = fixture.exporter.spans.filter { $0.spanId == spanId }
+        XCTAssertEqual(exported.count, 1, file: file, line: line)
+        let span = try XCTUnwrap(exported.first, file: file, line: line)
+        XCTAssertEqual(span.attributes[NetworkSpanAttributeKeys.sessionId], .string(sessionId), file: file, line: line)
     }
 }
 
 
 // MARK: - Fixture types
 
-private struct NetworkSessionFixture {
+struct NetworkSessionFixture {
     let session: DefaultSession
     // Retained because the span processor and the network module reference the agent's state weakly or unowned.
     let agent: SplunkRum
@@ -227,7 +292,7 @@ private struct NetworkSessionFixture {
     let urlSession: URLSession
 }
 
-private struct HeldRequest {
+struct HeldRequest {
     let url: URL
     let task: URLSessionDataTask
     let completed: XCTestExpectation

@@ -21,7 +21,7 @@ import Foundation
 internal import SplunkCommon
 
 /// The object implements the management of the current session.
-class DefaultSession: AgentSession {
+class DefaultSession: AgentSession, SessionAttributedActivityTracker {
 
     // MARK: - Private
 
@@ -145,8 +145,16 @@ class DefaultSession: AgentSession {
     }
 
     func trackActivity(at date: Date) {
+        trackActivity(at: date, expectedSessionId: nil)
+    }
+
+    func trackActivity(at date: Date, sessionId: String) {
+        trackActivity(at: date, expectedSessionId: sessionId)
+    }
+
+    private func trackActivity(at date: Date, expectedSessionId: String?) {
         accessQueue.async { [weak self] in
-            guard let self else {
+            guard let self, expectedSessionId == nil || currentSession.id == expectedSessionId else {
                 return
             }
 

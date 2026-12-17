@@ -67,28 +67,38 @@ func startHttpSpan(request: URLRequest?) -> Span? {
         return nil
     }
 
+    let sharedState = manager.getModule()?.sharedState
     let tracer = OpenTelemetry.instance
         .tracerProvider
         .get(
             instrumentationName: NetworkInstrumentationConstants.instrumentationName,
-            instrumentationVersion: manager.getModule()?.sharedState?.agentVersion
+            instrumentationVersion: sharedState?.agentVersion
         )
 
-    let spanBuilder = tracer.spanBuilder(spanName: NetworkInstrumentationConstants.httpSpanNamePrefix + method)
-        .setStartTime(time: Date())
-
-    // Set on the builder, so the agent's span processor, which runs when the span starts, has the final say.
-    // A session that starts after that must not reach a span that started without one.
-    if let sessionID = manager.getModule()?.sharedState?.currentSessionId {
-        spanBuilder.setAttribute(key: NetworkSpanAttributeKeys.sessionId, value: sessionID)
-    }
-
-    let span = spanBuilder.startSpan()
-
+    let span = startNetworkSpan(tracer: tracer, method: method, sharedState: sharedState)
     addDataToSpan(url: url, method: method, length: length, span: span)
     addCapturedRequestHeaders(from: request, to: span)
 
     return span
+}
+
+private func startNetworkSpan(tracer: any Tracer, method: String, sharedState: (any AgentSharedState)?) -> Span {
+    let spanName = NetworkInstrumentationConstants.httpSpanNamePrefix + method
+    let spanBuilder = tracer.spanBuilder(spanName: spanName)
+    let startTime = Date()
+    spanBuilder.setStartTime(time: startTime)
+
+    let snapshot = sharedState.map {
+        NetworkSpanSessionSnapshot(sessionId: $0.currentSessionId, spanName: spanName, startTime: startTime)
+    }
+    // Samplers and standalone providers also see a present ID on the builder.
+    if let sessionID = snapshot?.sessionId {
+        spanBuilder.setAttribute(key: NetworkSpanAttributeKeys.sessionId, value: sessionID)
+    }
+
+    return NetworkSpanSessionSnapshot.withValue(snapshot) {
+        spanBuilder.startSpan()
+    }
 }
 
 /// Ends an HTTP span for a completed URL session task or an instrumentation timeout.

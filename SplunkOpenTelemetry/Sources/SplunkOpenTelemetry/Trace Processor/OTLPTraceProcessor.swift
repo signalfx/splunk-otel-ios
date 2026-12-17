@@ -33,6 +33,22 @@ public class OTLPTraceProcessor: TraceProcessor {
         let batchSpanProcessor: OTLPBatchSpanProcessor
     }
 
+    /// Records span identities generated within a scoped network start.
+    private struct NetworkSpanIdGenerator: IdGenerator {
+        private let generator = RandomIdGenerator()
+
+        func generateTraceId() -> TraceId {
+            generator.generateTraceId()
+        }
+
+        func generateSpanId() -> SpanId {
+            let spanId = generator.generateSpanId()
+            NetworkSpanSessionSnapshot.recordGeneratedSpanId(spanId)
+
+            return spanId
+        }
+    }
+
     private struct PipelineConfiguration {
         let resources: AgentResources
         let runtimeAttributes: RuntimeAttributes
@@ -257,6 +273,10 @@ public class OTLPTraceProcessor: TraceProcessor {
             .add(spanProcessor: globalAttributesProcessor)
             .add(spanProcessor: attributesProcessor)
             .add(spanProcessor: spanProcessor)
+
+        if configuration.enforcesSessionPolicy {
+            tracerProviderBuilder.with(idGenerator: NetworkSpanIdGenerator())
+        }
 
         let tracerProvider = tracerProviderBuilder.build()
 
