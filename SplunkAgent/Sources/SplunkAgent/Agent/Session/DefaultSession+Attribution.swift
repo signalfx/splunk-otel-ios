@@ -39,7 +39,7 @@ extension DefaultSession {
     /// Returns intervals newest first, preserving storage order for equal starts.
     private func historicalIntervalsLocked() -> [(session: SessionItem, end: Date)] {
         let maximumLength = maxSessionLength
-        let terminatingSessionId = isTerminating ? currentSession.id : nil
+        let terminatingSessionId = isTerminating ? currentSession?.id : nil
         let ordered = sessionsModel.sessions.sorted { $0.start > $1.start }
         var groupStart: Date?
         var nextStart: Date?
@@ -105,10 +105,35 @@ extension DefaultSession {
     }
 
 
+    // MARK: - Expiry checks
+
+    /// Whether the current session has been backgrounded past its grace period.
+    ///
+    /// Callers must hold the access queue.
+    func isInBackgroundTooLongLocked(at timestamp: Date, timeout: TimeInterval? = nil) -> Bool {
+        guard let enterBackground else {
+            return false
+        }
+
+        return timestamp.timeIntervalSince(enterBackground) > (timeout ?? sessionTimeout)
+    }
+
+    /// Whether the current session has exceeded the maximum session length.
+    ///
+    /// Callers must hold the access queue.
+    func isSessionTooLongLocked(at timestamp: Date, limit: TimeInterval? = nil) -> Bool {
+        guard let currentSession else {
+            return false
+        }
+
+        return timestamp.timeIntervalSince(currentSession.start) > (limit ?? maxSessionLength)
+    }
+
+
     // MARK: - Sessions identification
 
     func sessionId(for timestamp: Date) -> String? {
-        accessQueue.sync {
+        synchronized {
             sessionLocked(for: timestamp)?.id
         }
     }
@@ -120,7 +145,7 @@ extension DefaultSession {
         }
 
         let lastInstant = Date(timeIntervalSinceReferenceDate: bucket.upperBound.timeIntervalSinceReferenceDate.nextDown)
-        return accessQueue.sync {
+        return synchronized {
             let intervals = historicalIntervalsLocked()
                 .filter {
                     $0.session.start < bucket.upperBound && $0.end >= bucket.lowerBound && $0.end >= $0.session.start

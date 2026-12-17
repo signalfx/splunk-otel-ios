@@ -55,7 +55,6 @@ final class DefaultSessionStartTests: XCTestCase {
 
     func testSessionStartIsHeldUntilAcceptedTelemetry() throws {
         let (defaultSession, eventManager) = try buildSession(named: "heldSessionStartTest")
-        defaultSession.scheduleSessionStart()
 
         // Tracked activity alone does not release the session start
         let notSentForActivity = expectSessionStart(from: eventManager, isInverted: true)
@@ -64,7 +63,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
         // Accepted telemetry releases it, with the session's own start and no previous session
         let sent = expectSessionStart(from: eventManager)
-        defaultSession.trackAcceptedTelemetry(forSessionId: defaultSession.currentSessionId)
+        try defaultSession.trackAcceptedTelemetry(forSessionId: XCTUnwrap(defaultSession.currentSessionId))
         wait(for: [sent], timeout: 1)
 
         let event = try XCTUnwrap(eventManager.sentEvents.first)
@@ -74,7 +73,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
         // Further telemetry does not repeat it
         let notRepeated = expectSessionStart(from: eventManager, isInverted: true)
-        defaultSession.trackAcceptedTelemetry(forSessionId: defaultSession.currentSessionId)
+        try defaultSession.trackAcceptedTelemetry(forSessionId: XCTUnwrap(defaultSession.currentSessionId))
         wait(for: [notRepeated], timeout: absenceTimeout)
 
         XCTAssertEqual(eventManager.sentEvents.count, 1)
@@ -82,7 +81,6 @@ final class DefaultSessionStartTests: XCTestCase {
 
     func testSessionStartIgnoresTelemetryOfOtherSession() throws {
         let (defaultSession, eventManager) = try buildSession(named: "otherSessionStartTest")
-        defaultSession.scheduleSessionStart()
 
         let notSent = expectSessionStart(from: eventManager, isInverted: true)
         defaultSession.trackAcceptedTelemetry(forSessionId: "some-other-session")
@@ -95,8 +93,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
     func testRotationKeepsStartOfReplacedSessionForLateTelemetry() throws {
         let (defaultSession, eventManager) = try buildSession(named: "rotationKeepTest")
-        defaultSession.scheduleSessionStart()
-        let replacedSessionId = defaultSession.currentSessionId
+        let replacedSessionId = try XCTUnwrap(defaultSession.currentSessionId)
 
         // The new session starts on screen A, and its first telemetry comes from screen B
         defaultSession.owner?.runtimeAttributes.updateScreenName("ScreenA")
@@ -106,7 +103,7 @@ final class DefaultSessionStartTests: XCTestCase {
         // The new session sends its own start first, not linked to the replaced session,
         // and with the screen shown when it started
         let sent = expectSessionStart(from: eventManager)
-        defaultSession.trackAcceptedTelemetry(forSessionId: defaultSession.currentSessionId)
+        try defaultSession.trackAcceptedTelemetry(forSessionId: XCTUnwrap(defaultSession.currentSessionId))
         wait(for: [sent], timeout: 1)
 
         let event = try XCTUnwrap(eventManager.sentEvents.first)
@@ -127,8 +124,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
     func testOldestHeldSessionStartIsDroppedBeyondLimit() throws {
         let (defaultSession, eventManager) = try buildSession(named: "heldLimitTest")
-        defaultSession.scheduleSessionStart()
-        let oldestSessionId = defaultSession.currentSessionId
+        let oldestSessionId = try XCTUnwrap(defaultSession.currentSessionId)
 
         // Rotate until the oldest start is pushed out, none of the sessions producing telemetry
         for _ in 0 ..< DefaultSession.maxHeldSessionStarts {
@@ -141,7 +137,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
         // The newest held start is still released
         let sent = expectSessionStart(from: eventManager)
-        defaultSession.trackAcceptedTelemetry(forSessionId: defaultSession.currentSessionId)
+        try defaultSession.trackAcceptedTelemetry(forSessionId: XCTUnwrap(defaultSession.currentSessionId))
         wait(for: [sent], timeout: 1)
 
         XCTAssertEqual(eventManager.sentEvents.first?.sessionId, defaultSession.currentSessionId)
@@ -149,9 +145,8 @@ final class DefaultSessionStartTests: XCTestCase {
 
     func testTelemetryExportedAfterRotationReleasesStartOfReplacedSession() throws {
         let (defaultSession, eventManager) = try buildSession(named: "rotationLateTelemetryTest")
-        defaultSession.scheduleSessionStart()
 
-        let replacedSessionId = defaultSession.currentSessionId
+        let replacedSessionId = try XCTUnwrap(defaultSession.currentSessionId)
         let replacedSessionStart = defaultSession.currentSessionStart
 
         defaultSession.owner?.runtimeAttributes.updateScreenName("ScreenA")
@@ -168,7 +163,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
         // The new session still sends its own start
         let sentForCurrent = expectSessionStart(from: eventManager)
-        defaultSession.trackAcceptedTelemetry(forSessionId: defaultSession.currentSessionId)
+        try defaultSession.trackAcceptedTelemetry(forSessionId: XCTUnwrap(defaultSession.currentSessionId))
         wait(for: [sentForCurrent], timeout: 1)
 
         XCTAssertEqual(eventManager.sentEvents.count, 2)
@@ -176,26 +171,17 @@ final class DefaultSessionStartTests: XCTestCase {
     }
 
     func testSessionTooLongRotatesWithLinkedPreviousSession() throws {
-        let (defaultSession, eventManager) = try buildSession(named: "sessionTooLongTest")
-        let previousSessionId = defaultSession.currentSessionId
+        let clock = DefaultSessionTests.TestClock(now: Date())
+        let (defaultSession, eventManager) = try buildSession(named: "sessionTooLongTest", clock: { clock.now })
+        let previousSessionId = try XCTUnwrap(defaultSession.currentSessionId)
 
-        // Let the periodic refresh rotate the session once
+        // Pass the maximum length on the injected clock, then let one refresh rotate the session
         defaultSession.testMaxSessionLength = 0.5
-        let rotated = expectation(forNotification: DefaultSession.sessionDidResetNotification, object: nil) { _ in
-            // Sessions of other tests post the same notification
-            guard defaultSession.currentSessionId != previousSessionId else {
-                return false
-            }
-
-            defaultSession.testMaxSessionLength = nil
-
-            return true
-        }
-        defaultSession.sessionLimitsDidChange()
-        wait(for: [rotated], timeout: 5)
+        clock.advance(by: 1)
+        defaultSession.refreshSession()
 
         let sent = expectSessionStart(from: eventManager)
-        defaultSession.trackAcceptedTelemetry(forSessionId: defaultSession.currentSessionId)
+        try defaultSession.trackAcceptedTelemetry(forSessionId: XCTUnwrap(defaultSession.currentSessionId))
         wait(for: [sent], timeout: 1)
 
         let event = try XCTUnwrap(eventManager.sentEvents.first)
@@ -203,50 +189,29 @@ final class DefaultSessionStartTests: XCTestCase {
         XCTAssertEqual(event.attributes?["session.previous_id"], .string(previousSessionId))
     }
 
+    func testReleasedStartAllowsSessionReadsWhileSending() throws {
+        let (defaultSession, eventManager) = try buildSession(named: "reentrantReleaseTest")
+        let sessionId = try XCTUnwrap(defaultSession.currentSessionId)
 
-    // MARK: - Did-reset notification
-
-    /// The first session's did-reset follows its held start, so telemetry from an observer releases it.
-    func testInitialSessionDidResetFollowsHeldStart() throws {
-        let (defaultSession, eventManager) = try buildSession(named: "initialDidResetStartTest")
-        let sessionId = defaultSession.currentSessionId
-        let recorder = SessionResetRecorder { notification in
-            if notification.object as? String == sessionId {
-                defaultSession.trackAcceptedTelemetry(forSessionId: sessionId)
-            }
-        }
-        defaultSession.scheduleSessionStart()
-
-        let sent = expectSessionStart(from: eventManager)
-        defaultSession.releaseInitialSessionNotification()
-        wait(for: [sent], timeout: 1)
-
-        let event = try XCTUnwrap(eventManager.sentEvents.first)
-        XCTAssertEqual(event.sessionId, sessionId)
-        XCTAssertNil(event.attributes?["session.previous_id"])
-        XCTAssertEqual(recorder.posts(naming: [sessionId]), [.didReset(sessionId)])
-    }
-
-    /// A rotation's did-reset follows the new session's held start and carries its previous session ID.
-    func testRotationDidResetCarriesPreviousIdOfHeldStart() throws {
-        let (defaultSession, eventManager) = try buildSession(named: "rotationDidResetStartTest")
-        let previousSessionId = defaultSession.currentSessionId
-        let recorder = SessionResetRecorder { notification in
-            if let sessionId = notification.object as? String, sessionId == defaultSession.currentSessionId {
-                defaultSession.trackAcceptedTelemetry(forSessionId: sessionId)
+        // The event manager reads the session while the session releases its start
+        let sent = expectation(description: "session.start sent without a deadlock")
+        var sessionIdsReadWhileSending: [String?] = []
+        eventManager.sentEventHandler = { event in
+            if event.name == "session.start" {
+                sessionIdsReadWhileSending.append(defaultSession.currentSessionId)
+                sent.fulfill()
             }
         }
 
-        let sent = expectSessionStart(from: eventManager)
-        defaultSession.rotateSession(previousSessionId: previousSessionId)
-        wait(for: [sent], timeout: 1)
+        defaultSession.trackAcceptedTelemetry(forSessionId: sessionId)
+        wait(for: [sent], timeout: 10)
 
-        let newSessionId = defaultSession.currentSessionId
-        let event = try XCTUnwrap(eventManager.sentEvents.first)
-        let didReset = try XCTUnwrap(recorder.posts(naming: [newSessionId]).last)
-        XCTAssertEqual(event.sessionId, newSessionId)
-        XCTAssertEqual(didReset, .didReset(newSessionId, previous: previousSessionId))
-        XCTAssertEqual(event.attributes?["session.previous_id"], didReset.previousSessionId.map { .string($0) })
+        // A second release finds no held start; the barrier waits for it to run
+        defaultSession.trackAcceptedTelemetry(forSessionId: sessionId)
+        defaultSession.synchronized {}
+
+        XCTAssertEqual(sessionIdsReadWhileSending, [sessionId])
+        XCTAssertEqual(eventManager.sentEvents.filter { $0.name == "session.start" }.count, 1)
     }
 
 
@@ -254,7 +219,6 @@ final class DefaultSessionStartTests: XCTestCase {
 
     func testExportedSpanReleasesSessionStart() throws {
         let (defaultSession, eventManager) = try buildSession(named: "pipelineReleaseTest")
-        defaultSession.scheduleSessionStart()
 
         let sent = expectSessionStart(from: eventManager)
         try exportSpan(through: eventManager)
@@ -265,7 +229,6 @@ final class DefaultSessionStartTests: XCTestCase {
 
     func testSpanDroppedByInterceptorDoesNotReleaseSessionStart() throws {
         let (defaultSession, eventManager) = try buildSession(named: "pipelineDroppedTest", interceptor: { _ in nil })
-        defaultSession.scheduleSessionStart()
 
         let notSent = expectSessionStart(from: eventManager, isInverted: true)
         try exportSpan(through: eventManager)
@@ -286,7 +249,6 @@ final class DefaultSessionStartTests: XCTestCase {
             },
             eventManagerType: DefaultEventManager.self
         )
-        defaultSession.scheduleSessionStart()
 
         try exportSpan(through: eventManager)
 
@@ -297,10 +259,9 @@ final class DefaultSessionStartTests: XCTestCase {
     func testIndexedReplayDataReleasesSessionStart() throws {
         let (defaultSession, eventManager) = try buildSession(named: "replayReleaseTest")
         eventManager.sessionReplayIndexer = MockEventIndexer(isReady: true)
-        defaultSession.scheduleSessionStart()
 
         let sent = expectSessionStart(from: eventManager)
-        publishReplayData(through: eventManager, after: defaultSession.currentSessionStart)
+        try publishReplayData(through: eventManager, after: XCTUnwrap(defaultSession.currentSessionStart))
         wait(for: [sent], timeout: 1)
 
         // Replay data also sends an isRecording event, so find the start event by name
@@ -311,12 +272,11 @@ final class DefaultSessionStartTests: XCTestCase {
     func testReplayDataNotIndexedDoesNotReleaseSessionStart() throws {
         let (defaultSession, eventManager) = try buildSession(named: "replayNotIndexedTest")
         eventManager.sessionReplayIndexer = MockEventIndexer(isReady: false)
-        defaultSession.scheduleSessionStart()
 
         // This covers the replay data only. Its isRecording event is a span too, and in the agent it can
         // release the start even when indexing fails; MockEventManager records that event instead of sending it.
         let notSent = expectSessionStart(from: eventManager, isInverted: true)
-        publishReplayData(through: eventManager, after: defaultSession.currentSessionStart)
+        try publishReplayData(through: eventManager, after: XCTUnwrap(defaultSession.currentSessionStart))
 
         wait(for: [notSent], timeout: absenceTimeout)
     }
@@ -327,22 +287,33 @@ final class DefaultSessionStartTests: XCTestCase {
     /// Builds a session linked to an agent whose event manager records sent events.
     private func buildSession(
         named name: String,
-        interceptor: ((SpanData) -> SpanData?)? = nil
+        interceptor: ((SpanData) -> SpanData?)? = nil,
+        clock: @escaping () -> Date = Date.init
     ) throws -> (DefaultSession, MockEventManager) {
-        try buildSession(named: name, interceptor: interceptor, eventManagerType: MockEventManager.self)
+        try buildSession(named: name, interceptor: interceptor, eventManagerType: MockEventManager.self, clock: clock)
     }
 
     /// Builds a session linked to an agent with an event manager of the given type.
+    ///
+    /// The agent builder activates the session, so the session exists and holds its start before the
+    /// event manager is set; the start is sent only when it is released.
     private func buildSession<Manager: DefaultEventManager>(
         named name: String,
         interceptor: ((SpanData) -> SpanData?)?,
-        eventManagerType _: Manager.Type
+        eventManagerType _: Manager.Type,
+        clock: @escaping () -> Date = Date.init
     ) throws -> (DefaultSession, Manager) {
         // Without an endpoint, the exporter writes to pending storage and creates no background `URLSession`.
         // Creating one blocks the export queue until `nsurlsessiond` replies, which on a simulator that has
         // just started takes longer than the waits below.
         let configuration = ConfigurationTestBuilder.buildDefaultWithoutEndpoint().spanInterceptor(interceptor)
-        let defaultSession = try DefaultSessionTestBuilder.build(named: name)
+        let defaultSession = DefaultSession(
+            sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: name)),
+            clock: clock,
+            applicationActivity: { .active },
+            scheduleDeadline: { _, _ in nil }
+        )
+
         let agent = try AgentTestBuilder.build(with: configuration, session: defaultSession)
         defaultSession.owner = agent
 

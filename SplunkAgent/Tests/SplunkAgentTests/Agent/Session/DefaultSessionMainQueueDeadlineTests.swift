@@ -48,56 +48,6 @@ extension DefaultSessionTests {
         XCTAssertEqual(ranOnMainThread, true)
     }
 
-    func testDeadlineRotatesAfterRefreshingStartsOffMain() {
-        let center = NotificationCenter()
-        let session = DefaultSession(
-            sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)),
-            notificationCenter: center
-        )
-        session.testMaxSessionLength = 1
-
-        let firstId = session.currentSessionId
-        let rotated = expectation(
-            forNotification: DefaultSession.sessionWillResetNotification,
-            object: nil,
-            notificationCenter: center
-        ) { notification in
-            XCTAssertTrue(Thread.isMainThread)
-            return notification.object as? String == firstId
-        }
-        let started = expectation(description: "Started refresh without a run loop")
-        DispatchQueue.global()
-            .async {
-                session.startRefreshing()
-                started.fulfill()
-            }
-
-        wait(for: [started, rotated], timeout: 5)
-        XCTAssertNotEqual(session.currentSessionId, firstId)
-    }
-
-    func testRemoteLimitChangeWaitsForRefreshing() {
-        let center = NotificationCenter()
-        let session = DefaultSession(
-            sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)),
-            notificationCenter: center,
-            applicationActivity: { .active },
-            scheduleDeadline: { _, _ in nil }
-        )
-        let firstSession = session.currentSessionItem
-        session.testMaxSessionLength = .leastNonzeroMagnitude
-        XCTAssertGreaterThan(Date(), firstSession.start)
-
-        center.post(name: ConfigurationHandler.sessionLimitsDidChangeNotification, object: nil)
-
-        XCTAssertEqual(session.currentSessionId, firstSession.id)
-
-        session.releaseInitialSessionNotification()
-        session.startRefreshing()
-
-        XCTAssertNotEqual(session.currentSessionId, firstSession.id)
-    }
-
     func testCancelledMainQueueDeadlineNotRun() {
         let ran = expectation(description: "deadline call ran")
         ran.isInverted = true

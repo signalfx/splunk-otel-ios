@@ -64,7 +64,7 @@ final class RemoteSessionLimitsTests: XCTestCase {
         )
         let remoteData = try RawMockDataBuilder.build(mockFile: .alternativeRemoteConfiguration)
 
-        let posts = LockedCounter()
+        let posts = DefaultSessionTests.LockedCounter()
         let observer = NotificationCenter.default.addObserver(
             forName: ConfigurationHandler.sessionLimitsDidChangeNotification,
             object: handler,
@@ -96,7 +96,7 @@ final class RemoteSessionLimitsTests: XCTestCase {
         let timeout = try encoder.encode(Self.remoteConfiguration(sessionTimeout: 60, maxSessionLength: 0))
         let maxLength = try encoder.encode(Self.remoteConfiguration(sessionTimeout: 0, maxSessionLength: 600))
 
-        let posts = LockedCounter()
+        let posts = DefaultSessionTests.LockedCounter()
         let observer = NotificationCenter.default.addObserver(
             forName: ConfigurationHandler.sessionLimitsDidChangeNotification,
             object: handler,
@@ -135,23 +135,5 @@ final class RemoteSessionLimitsTests: XCTestCase {
                 )
             )
         )
-    }
-
-    /// Guards the notification count with a lock.
-    private final class LockedCounter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var storedValue = 0
-
-        var value: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return storedValue
-        }
-
-        func increment() {
-            lock.lock()
-            defer { lock.unlock() }
-            storedValue += 1
-        }
     }
 }

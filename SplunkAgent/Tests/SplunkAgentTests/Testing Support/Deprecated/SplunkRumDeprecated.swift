@@ -26,7 +26,7 @@ public protocol SplunkRumDeprecated {
 
     // MARK: - SplunkRum API
 
-    static func getSessionId() -> String
+    static func getSessionId() -> String?
     static func isInitialized() -> Bool
     static func debugLog(_ msg: String)
 
@@ -50,7 +50,7 @@ extension SplunkRum: SplunkRumDeprecated {
         (Self.self as SplunkRumDeprecated.Type).addScreenNameChangeCallback(callback)
     }
 
-    static func deprecatedGetSessionId() -> String {
+    static func deprecatedGetSessionId() -> String? {
         (Self.self as SplunkRumDeprecated.Type).getSessionId()
     }
 

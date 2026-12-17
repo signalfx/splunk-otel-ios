@@ -33,6 +33,7 @@ extension DefaultSession {
     /// Held starts are small and sessions rotate rarely (every 4 hours by default), so keeping the
     /// two latest replaced sessions covers buffered or long-running telemetry of those sessions.
     /// When the limit is exceeded, the oldest start is dropped.
+    /// A session that ended without a replacement keeps its held start in the same way, so its late telemetry can still release it.
     static let maxHeldSessionStarts = 3
 
     /// Holds a session's start event, dropping the oldest held starts beyond ``maxHeldSessionStarts``.
