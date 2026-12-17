@@ -75,6 +75,11 @@ final class CrashReporterHandle: @unchecked Sendable {
 
     func configure(_ config: SPLKPLCrashReporterConfig) -> Bool {
         lock.withLock {
+            // The configured instance owns the staged metadata and eventually the fatal writer.
+            guard reporter == nil else {
+                return true
+            }
+
             guard let configured = SPLKPLCrashReporter(configuration: config) else {
                 return false
             }
@@ -84,8 +89,16 @@ final class CrashReporterHandle: @unchecked Sendable {
         }
     }
 
-    func enable() throws {
-        try lock.withLock { try reporter?.enableAndReturnError() }
+    func enable() throws -> Bool {
+        try lock.withLock {
+            guard !enabled, let reporter else {
+                return false
+            }
+
+            try reporter.enableAndReturnError()
+            enabled = true
+            return true
+        }
     }
 
     func hasPendingReport() -> Bool {
@@ -100,9 +113,15 @@ final class CrashReporterHandle: @unchecked Sendable {
         lock.withLock { _ = reporter?.purgePendingCrashReport() }
     }
 
-    func publish(_ fields: [String: String]) throws {
+    func publish(_ fields: [String: String], onlyBeforeEnable: Bool = false) throws {
         let data = try NSKeyedArchiver.archivedData(withRootObject: fields, requiringSecureCoding: false)
-        lock.withLock { reporter?.customData = data }
+        lock.withLock {
+            guard !onlyBeforeEnable || !enabled else {
+                return
+            }
+
+            reporter?.customData = data
+        }
     }
 }
 
@@ -113,17 +132,13 @@ final class CrashReporterHandle: @unchecked Sendable {
 #endif
 final class CrashCustomDataCache {
 
-    private enum Update: Sendable {
-        case buildId(String?)
-        case refreshSessionId
-    }
-
     private let reporter: CrashReporterHandle
-    private var fields: [String: String] = [:]
+    private var fields: [String: String]
     private lazy var logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CrashReports")
 
-    nonisolated init(reporter: CrashReporterHandle) {
+    nonisolated init(reporter: CrashReporterHandle, buildId: String?) {
         self.reporter = reporter
+        fields = buildId.map { [CrashReportCustomDataKeys.buildId.rawValue: $0] } ?? [:]
     }
 
     nonisolated func refreshSessionId() {
@@ -131,11 +146,19 @@ final class CrashCustomDataCache {
             return
         }
 
-        onMain(.refreshSessionId)
-    }
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.publish()
+            }
+            return
+        }
 
-    nonisolated func setBuildId(_ buildId: String?) {
-        onMain(.buildId(buildId))
+        #if compiler(>=6.0)
+            MainActor.assumeIsolated { publish() }
+        #else
+            // A checked main thread is sufficient on Swift 5.9, where assumeIsolated requires newer OS versions.
+            publish()
+        #endif
     }
 
     nonisolated func setScreenName(_ screenName: String) {
@@ -159,32 +182,6 @@ final class CrashCustomDataCache {
                 fields[CrashReportCustomDataKeys.memory.rawValue] = memory
                 publish()
             }
-        }
-    }
-
-    private nonisolated func onMain(_ update: Update) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
-                self?.apply(update)
-            }
-            return
-        }
-
-        #if compiler(>=6.0)
-            MainActor.assumeIsolated { apply(update) }
-        #else
-            // A checked main thread is sufficient on Swift 5.9, where assumeIsolated requires newer OS versions.
-            apply(update)
-        #endif
-    }
-
-    private func apply(_ update: Update) {
-        switch update {
-        case let .buildId(buildId):
-            fields[CrashReportCustomDataKeys.buildId.rawValue] = buildId
-
-        case .refreshSessionId:
-            publish()
         }
     }
 

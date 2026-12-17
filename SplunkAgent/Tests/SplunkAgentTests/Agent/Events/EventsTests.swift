@@ -184,7 +184,8 @@ final class EventsTests: XCTestCase {
         )
 
         XCTAssertNotNil(sessionReplayProcessor.storedLastProcessedEvent)
-        XCTAssertNil(sessionReplayProcessor.storedLastSentEvent)
+        wait(for: [requestExpectation], timeout: 10)
+        XCTAssertTrue((sessionReplayProcessor.storedLastSentEvent as? SessionReplayDataEvent) === event)
     }
 
 

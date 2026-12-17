@@ -51,8 +51,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
             recording?.stop()
         }
 
-        try runOffMain {
-            _ = proxy.start()
+        try runOffMain { [recording = proxy.recording] in
+            recording.start()
         }
 
         XCTAssertEqual(module.kinds, [.start, .stop])
@@ -70,8 +70,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
             recording?.start()
         }
 
-        try runOffMain {
-            _ = proxy.stop()
+        try runOffMain { [recording = proxy.recording] in
+            recording.stop()
         }
 
         XCTAssertEqual(module.kinds, [.stop, .start])
@@ -98,8 +98,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         }
 
         hasSession.value = true
-        try runOffMain {
-            proxy.recording.handle(.created("second"))
+        try runOffMain { [recording = proxy.recording] in
+            recording.handle(.created("second"))
         }
 
         // The held start was decided before the re-entrant stop, so it runs first, then the stop.
@@ -131,8 +131,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
         let startReturned = DispatchSemaphore(value: 0)
         DispatchQueue.global()
-            .async {
-                _ = proxy.start()
+            .async { [recording = proxy.recording] in
+                recording.start()
                 startReturned.signal()
             }
 
@@ -157,11 +157,12 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         let hasSession = LockedValue(true)
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
 
-        try runWhileStartWaitsForHandlerThread(of: proxy, module: module) {
+        let recording = proxy.recording
+        try runWhileStartWaitsForHandlerThread(recording: recording, module: module) {
             hasSession.value = false
-            proxy.recording.handle(.ended("first"))
+            recording.handle(.ended("first"))
             hasSession.value = true
-            proxy.recording.handle(.created("second"))
+            recording.handle(.created("second"))
         }
 
         // The creation queues a second stop, which is skipped: the stop at the end left the module stopped.
@@ -201,8 +202,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
         let startReturned = expectation(description: "start() returned on the app thread")
         DispatchQueue.global()
-            .async {
-                _ = proxy.start()
+            .async { [recording = proxy.recording] in
+                recording.start()
                 startReturned.fulfill()
             }
 
@@ -234,8 +235,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
 
         let startReturned = DispatchSemaphore(value: 0)
         DispatchQueue.global()
-            .async {
-                _ = proxy.start()
+            .async { [recording = proxy.recording] in
+                recording.start()
                 startReturned.signal()
             }
         XCTAssertEqual(startIsCalling.wait(timeout: .now() + Self.timeout), .success, "start() did not call the module.")
@@ -263,7 +264,7 @@ extension SessionReplayProxyReentrancyTests {
     // MARK: - Test support
 
     /// Runs `work` on another thread and fails if it does not return within the timeout.
-    private func runOffMain(_ work: @escaping () -> Void) throws {
+    private func runOffMain(_ work: @escaping @Sendable () -> Void) throws {
         let returned = DispatchSemaphore(value: 0)
         DispatchQueue.global()
             .async {
@@ -282,9 +283,9 @@ extension SessionReplayProxyReentrancyTests {
     /// Fails if the handler or `start()` does not return within the timeout: the handler waited for
     /// the thread in `start()`, which waited for the handler's thread.
     private func runWhileStartWaitsForHandlerThread(
-        of proxy: SplunkAgent.SessionReplay,
+        recording: SessionReplayRecording,
         module: RecordingControlSpy,
-        handleTransition: @escaping () -> Void
+        handleTransition: @escaping @Sendable () -> Void
     ) throws {
         let handlerQueue = DispatchQueue(label: "SessionReplayProxyReentrancyTests.handler")
         let startIsCalling = DispatchSemaphore(value: 0)
@@ -304,7 +305,7 @@ extension SessionReplayProxyReentrancyTests {
         }
 
         try runOffMain {
-            _ = proxy.start()
+            recording.start()
         }
 
         XCTAssertEqual(handled.wait(timeout: .now()), .success, "The transition handler did not return.")
@@ -323,8 +324,8 @@ extension SessionReplayProxyReentrancyTests {
     private func assertProxyStillServesCalls(_ proxy: SplunkAgent.SessionReplay, module: RecordingControlSpy) throws {
         let callsBefore = module.calls.count
 
-        try runOffMain {
-            _ = proxy.stop()
+        try runOffMain { [recording = proxy.recording] in
+            recording.stop()
         }
 
         XCTAssertEqual(module.calls.count, callsBefore + 1, "A later stop() did not reach the module.")

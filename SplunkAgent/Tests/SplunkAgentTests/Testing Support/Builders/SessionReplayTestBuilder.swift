@@ -30,7 +30,7 @@ final class SessionReplayTestBuilder {
 
     /// Builds the proxy with the actual Session Replay module.
     ///
-    /// With `recordingControl`, the proxy makes its start, stop and cut calls there instead.
+    /// With `recordingControl`, the proxy makes its recording calls there instead.
     static func buildDefault(
         recordingControl: (any SessionReplayRecordingControl)? = nil,
         hasCurrentSession: @escaping @Sendable () -> Bool = { true }

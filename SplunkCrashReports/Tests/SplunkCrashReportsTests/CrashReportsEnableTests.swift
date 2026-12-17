@@ -49,8 +49,44 @@ final class CrashReportsEnableTests: XCTestCase {
 
         XCTAssertTrue(crashReports.initializeCrashReporter())
 
-        XCTAssertEqual(enableCount, 1)
         XCTAssertTrue(crashReports.isCrashReportingEnabled)
+        XCTAssertFalse(crashReports.initializeCrashReporter())
+        XCTAssertEqual(enableCount, 1)
+    }
+
+    @MainActor
+    func testReconfigurePreservesCrashMetadata() throws {
+        let previousHandler = NSGetUncaughtExceptionHandler()
+        NSSetUncaughtExceptionHandler(nil)
+        defer { NSSetUncaughtExceptionHandler(previousHandler) }
+
+        let crashReports = CrashReports()
+        let sharedState = MockLifecycleSharedState()
+        crashReports.configureCrashReporter()
+        crashReports.sharedState = sharedState
+        crashReports.debuggerCheck = { false }
+        crashReports.enableCrashHandler = { [weak crashReports] in
+            let crashReports = try XCTUnwrap(crashReports)
+            let stagedData = try XCTUnwrap(crashReports.reporter.customData)
+            crashReports.configureCrashReporter()
+            XCTAssertEqual(crashReports.reporter.customData, stagedData)
+        }
+
+        XCTAssertTrue(crashReports.initializeCrashReporter())
+        crashReports.refreshCachedSessionId()
+        let enabledData = try XCTUnwrap(crashReports.reporter.customData)
+        crashReports.configureCrashReporter()
+        XCTAssertEqual(crashReports.reporter.customData, enabledData)
+
+        sharedState.sessionId = "rotated-session-id"
+        crashReports.refreshCachedSessionId()
+        let refreshedData = try XCTUnwrap(crashReports.reporter.customData)
+        let fields =
+            try NSKeyedUnarchiver.unarchivedObject(
+                ofClasses: [NSDictionary.self, NSString.self],
+                from: refreshedData
+            ) as? [String: String]
+        XCTAssertEqual(fields?[CrashReportCustomDataKeys.sessionId.rawValue], sharedState.sessionId)
     }
 
     func testFailedEnableKeepsCrashReportingOff() {
