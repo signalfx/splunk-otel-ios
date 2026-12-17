@@ -46,6 +46,20 @@ final class ConfigurationTestBuilder {
             rumAccessToken: rumAccessToken
         )
 
+        return buildDefault(endpoint: endpoint)
+    }
+
+    /// Builds the default configuration without an endpoint.
+    ///
+    /// The agent's exporters then write their data to pending storage and never create a background
+    /// `URLSession`. Creating one waits for a reply from `nsurlsessiond` on the export queue, which can
+    /// take seconds on a simulator that has just started. Tests that wait for an export to finish use
+    /// this configuration.
+    static func buildDefaultWithoutEndpoint() -> AgentConfiguration {
+        buildDefault(endpoint: nil)
+    }
+
+    private static func buildDefault(endpoint: EndpointConfiguration?) -> AgentConfiguration {
         // Default configuration for unit testing
         var configuration = AgentConfiguration(
             endpoint: endpoint,

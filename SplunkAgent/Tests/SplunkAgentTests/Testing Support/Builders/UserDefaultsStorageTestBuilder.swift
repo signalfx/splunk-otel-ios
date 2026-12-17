@@ -39,4 +39,12 @@ final class UserDefaultsStorageTestBuilder {
 
         return storage
     }
+
+    /// Builds clean storage that holds the given sessions under the default key, as an earlier launch stored them.
+    static func buildCleanStorage(named: String, storing sessions: [SessionItem]) throws -> KeyValueStorage {
+        let storage = buildCleanStorage(named: named)
+        try storage.update(sessions, forKey: defaultKey)
+
+        return storage
+    }
 }

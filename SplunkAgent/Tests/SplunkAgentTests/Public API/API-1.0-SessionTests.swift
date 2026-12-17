@@ -41,6 +41,13 @@ final class API10SessionTests: XCTestCase {
         XCTAssertNotNil(sessionId)
     }
 
+    func testSessionIdForNonfiniteDateIsNil() throws {
+        let agent = try AgentTestBuilder.buildDefault()
+
+        XCTAssertNil(agent.session.sessionId(for: Date(timeIntervalSince1970: .infinity)))
+        XCTAssertNil(agent.session.sessionId(for: Date(timeIntervalSince1970: .nan)))
+    }
+
     func testMetadataIsValidBase64JSON() throws {
         let agent = try AgentTestBuilder.buildDefault()
         let metadataString = try XCTUnwrap(agent.session.metadata)

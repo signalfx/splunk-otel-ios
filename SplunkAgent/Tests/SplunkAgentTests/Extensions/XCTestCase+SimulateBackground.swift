@@ -25,18 +25,7 @@ import XCTest
 
         // MARK: - Simulated background
 
-        func simulateBackgroundStay(for defaultSession: DefaultSession, duration: UInt32) async throws {
-            let previousInterval = defaultSession.sessionRefreshInterval
-
-            // The current interval also needs to be rolled back
-            _ = Task {
-                let sleepDuration = previousInterval + 1
-                let sleepInterval = UInt64(sleepDuration * 1_000_000_000)
-                try await Task.sleep(nanoseconds: sleepInterval)
-
-                defaultSession.sessionRefreshInterval = previousInterval
-            }
-
+        func simulateBackgroundStay(duration: UInt32) async throws {
             // Watch for notification emitted from simulated UIKit
             _ = expectation(
                 forNotification: UIApplication.didEnterBackgroundNotification,
@@ -50,15 +39,6 @@ import XCTest
                 object: nil
             )
 
-            // We need to simulate a stay in the background for N seconds
-            //
-            // NOTE:
-            // If an application goes into the background, its tasks also go to sleep.
-            // After the application goes into the foreground, they resume.
-            //
-            // For this test, we can simulate the same behavior by setting
-            // the internal refresh interval of the class.
-            defaultSession.sessionRefreshInterval = Double(duration)
             sleep(duration)
 
             // We need to wait for notification delivery

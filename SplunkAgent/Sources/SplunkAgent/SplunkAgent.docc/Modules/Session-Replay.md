@@ -41,6 +41,13 @@ Use ``SessionReplayModuleInteractionCapture/enableAll()`` or
 Interaction capture preferences are included when ``SessionReplayPreferences`` is encoded. When decoding
 older or partial data, missing interaction categories remain enabled by default.
 
+## Recording Data and Sessions
+
+The module records in short data chunks. The agent sends each chunk under the session that covers the chunk's
+start time, to the millisecond. A session covers the time from its start until the maximum session length
+(4 hours) has passed, or until the next session starts. A chunk whose start no session covers is not sent; the
+module keeps it on the device and offers it again at the next launch.
+
 ## Privacy and Sensitivity
 
 By default, common sensitive views like `UITextField` and `UITextView` are masked. You can mark any `UIView` as sensitive to ensure it is redacted from the recording.

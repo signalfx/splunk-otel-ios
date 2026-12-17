@@ -46,4 +46,34 @@ extension XCTestCase {
 
         wait(for: [waitExpectation], timeout: duration + deliveryTime)
     }
+
+    /// Waits on the main thread until a condition holds, checking it every 50 ms.
+    ///
+    /// The main run loop keeps running meanwhile, so a timer that does the work the condition waits
+    /// for (as a session's refresh timer does) can run. The wait ends when the condition holds, so a main
+    /// thread that stalls for a while only delays it; use a timeout that is long enough for a condition that
+    /// never holds to be the only case that reaches it.
+    ///
+    /// - Parameters:
+    ///   - timeout: The longest wait, in seconds.
+    ///   - condition: Returns `true` once the wait can end; called on the main thread.
+    ///
+    /// - Returns: Whether the condition held before the timeout.
+    func waitOnMainThread(timeout: TimeInterval = 60, until condition: @escaping () -> Bool) -> Bool {
+        guard !condition() else {
+            return true
+        }
+
+        let conditionHeld = XCTestExpectation(description: "Waiting for a condition.")
+        let timer = Timer(timeInterval: 0.05, repeats: true) { timer in
+            if condition() {
+                timer.invalidate()
+                conditionHeld.fulfill()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        defer { timer.invalidate() }
+
+        return XCTWaiter().wait(for: [conditionHeld], timeout: timeout) == .completed
+    }
 }
