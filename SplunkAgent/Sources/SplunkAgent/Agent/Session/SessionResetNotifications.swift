@@ -195,9 +195,8 @@ final class SessionResetNotifications: @unchecked Sendable {
 
         while let didReset = nextQueued() {
             // The transition goes first on purpose: every internal handler of it runs before the app's
-            // observers of the did-reset notification. The crash reporter then already holds the new
-            // session ID, so a crash inside an app's observer is reported under the new session, and
-            // the Session Replay proxy has handled any recording request for creation or expiry.
+            // observers of the did-reset notification. The Session Replay proxy can handle its
+            // recording requests before those observers run.
             if let transition = didReset.transition {
                 notificationCenter.post(name: DefaultSession.sessionTransitionNotification, object: transition)
             }

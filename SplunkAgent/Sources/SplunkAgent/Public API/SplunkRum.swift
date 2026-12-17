@@ -53,9 +53,6 @@ public class SplunkRum: ObservableObject {
     var screenNameChangeCallback: ((String) -> Void)?
     var sessionReplayDecisionMade = false
 
-    /// The crash reporter's session transition observer, removed when the agent is released.
-    var crashReportsSessionObserver: NSObjectProtocol?
-
     // MARK: - Internal (Modules Proxy)
 
     lazy var sessionReplayProxy: any SessionReplayModule = SessionReplayNonOperational()
@@ -315,6 +312,9 @@ public class SplunkRum: ObservableObject {
 
         // Starts connecting available modules to agent
         let installationSharedState = sharedState
+        #if canImport(SplunkCrashReports)
+            let installationSession = currentSession
+        #endif
         modulesManager = DefaultModulesManager(
             rawConfiguration: configurationHandler.configurationData,
             moduleConfigurations: moduleConfigurations,
@@ -322,7 +322,7 @@ public class SplunkRum: ObservableObject {
                 // AppStart observes lifecycle events while the remaining modules are connected.
                 (module as? SplunkAppStart.AppStart)?.sharedState = installationSharedState
                 #if canImport(SplunkCrashReports)
-                    Self.prepareCrashReportsForInstallation(module, sharedState: installationSharedState)
+                    Self.prepareCrashReportsForInstallation(module, sharedState: installationSharedState, session: installationSession)
                 #endif
             }
         )
@@ -347,12 +347,6 @@ public class SplunkRum: ObservableObject {
 
         logger.log(level: .notice, isPrivate: false) {
             "Splunk RUM Agent v\(Self.version)."
-        }
-    }
-
-    deinit {
-        if let crashReportsSessionObserver {
-            NotificationCenter.default.removeObserver(crashReportsSessionObserver)
         }
     }
 

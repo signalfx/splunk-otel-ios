@@ -36,7 +36,8 @@ limitations under the License.
         func testCustomizeModulesCachesId() throws {
             let agent = try AgentTestBuilder.buildDefault()
             defer { withExtendedLifetime(agent) {} }
-            let sessionId = try XCTUnwrap(agent.currentSession.currentSessionId, "The agent builder activates a session")
+            let session = try XCTUnwrap(agent.currentSession as? DefaultSession)
+            let sessionId = try XCTUnwrap(session.currentSessionId, "The agent builder activates a session")
 
             // The configuration turns the module off, so that installation does not enable a real crash
             // handler. Enabling is checked by `CrashReportsEnableTests`; here the flag stands in for it.
@@ -45,7 +46,7 @@ limitations under the License.
                 moduleConfigurations: [CrashReportsConfiguration(isEnabled: false)],
                 for: CrashReportsOnlyModulesPool.self
             ) { module in
-                SplunkRum.prepareCrashReportsForInstallation(module, sharedState: agent.sharedState)
+                SplunkRum.prepareCrashReportsForInstallation(module, sharedState: agent.sharedState, session: session)
             }
             agent.modulesManager = modulesManager
 
@@ -60,6 +61,11 @@ limitations under the License.
                 sessionId,
                 "A crash right after customizeModules() would not record the session"
             )
+
+            session.rotateSession()
+            let rotatedId = try XCTUnwrap(session.currentSessionId)
+            XCTAssertNotEqual(rotatedId, sessionId)
+            XCTAssertEqual(cachedSessionId(in: crashReports), rotatedId)
         }
 
 
@@ -68,7 +74,7 @@ limitations under the License.
             let sessionId = try XCTUnwrap(agent.currentSession.currentSessionId)
 
             withExtendedLifetime(agent) {
-                Self.verifyPreEnableCache(sharedState: agent.sharedState, expectedSessionId: sessionId)
+                Self.verifyPreEnableCache(sharedState: agent.sharedState, session: agent.currentSession, expectedSessionId: sessionId)
             }
         }
 
@@ -84,7 +90,7 @@ limitations under the License.
                     defer { installed.signal() }
 
                     XCTAssertFalse(Thread.isMainThread)
-                    Self.verifyPreEnableCache(sharedState: sharedState, expectedSessionId: sessionId)
+                    Self.verifyPreEnableCache(sharedState: sharedState, session: nil, expectedSessionId: sessionId)
                 }
 
             XCTAssertEqual(installed.wait(timeout: .now() + 5), .success, "Crash reporter installation waited for main.")
@@ -95,14 +101,18 @@ limitations under the License.
             let agent = try AgentTestBuilder.build(with: configuration, session: NoOpSession())
 
             withExtendedLifetime(agent) {
-                Self.verifyPreEnableCache(sharedState: agent.sharedState, expectedSessionId: nil)
+                Self.verifyPreEnableCache(sharedState: agent.sharedState, session: agent.currentSession, expectedSessionId: nil)
             }
         }
 
 
         // MARK: - Helpers
 
-        private static func verifyPreEnableCache(sharedState: any AgentSharedState, expectedSessionId: String?) {
+        private static func verifyPreEnableCache(
+            sharedState: any AgentSharedState,
+            session: AgentSession?,
+            expectedSessionId: String?
+        ) {
             let previousHandler = NSGetUncaughtExceptionHandler()
             NSSetUncaughtExceptionHandler(nil)
             defer { NSSetUncaughtExceptionHandler(previousHandler) }
@@ -113,7 +123,7 @@ limitations under the License.
                 moduleConfigurations: nil,
                 for: CrashReportsOnlyModulesPool.self
             ) { module in
-                SplunkRum.prepareCrashReportsForInstallation(module, sharedState: sharedState)
+                SplunkRum.prepareCrashReportsForInstallation(module, sharedState: sharedState, session: session)
                 guard let crashReports = module as? CrashReports else {
                     return
                 }

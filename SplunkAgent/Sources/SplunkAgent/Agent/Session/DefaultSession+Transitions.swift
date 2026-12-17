@@ -274,12 +274,26 @@ extension DefaultSession {
 
     // MARK: - Did-reset queue
 
+    /// Binds the native crash cache and seeds it with the ID from this transaction.
+    func setCrashSessionIdPublisher(_ publish: @escaping @Sendable (String?) -> Void) {
+        synchronized {
+            crashSessionIdPublisher = publish
+            publishCrashSessionIdLocked(currentSession?.id)
+        }
+    }
+
+    func publishCrashSessionIdLocked(_ id: String?) {
+        crashSessionIdPublisher?(id)
+    }
+
     /// Queues the notifications of the transition: the internal transition notification, then the public did-reset one.
     ///
     /// Callers hold the access queue and make the change in the same critical section, so the queue order is
     /// the order of the changes. They call ``SessionResetNotifications/postQueuedOnMainThread()`` after they
     /// leave the access queue, so observers never run inside it.
     func enqueueTransitionLocked(_ transition: SessionTransition, afterDelivery: (() -> Void)? = nil) {
+        // UserDefaults can invoke app observers inline when the caller saves this change.
+        publishCrashSessionIdLocked(transition.currentSessionId)
         resetNotifications.enqueue(
             .init(
                 sessionId: transition.currentSessionId,

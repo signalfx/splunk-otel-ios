@@ -56,7 +56,6 @@ public class CrashReports {
 
     let reporter: CrashReporterHandle
     let customDataCache: CrashCustomDataCache
-    private let buildId: String?
 
     /// Whether ``initializeCrashReporter()`` enabled PLCrashReporter.
     ///
@@ -77,7 +76,7 @@ public class CrashReports {
 
     var crashSpanName: String = CrashReportConstants.defaultSpanName
 
-    private var dataUpdateTimer: Timer?
+    private var dataUpdateTimer: (any DispatchSourceTimer)?
 
     /// Serial queue that samples the device stats off the main thread.
     let deviceDataQueue = DispatchQueue(label: "com.splunk.crashreports.devicedata", qos: .utility)
@@ -86,16 +85,14 @@ public class CrashReports {
     // MARK: - Module methods
 
     public required init() {
-        let reporter = CrashReporterHandle()
         let buildId = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        let reporter = CrashReporterHandle(buildId: buildId)
         self.reporter = reporter
-        self.buildId = buildId
-        customDataCache = CrashCustomDataCache(reporter: reporter, buildId: buildId)
+        customDataCache = CrashCustomDataCache(reporter: reporter)
     }
 
     deinit {
-        dataUpdateTimer?.invalidate()
-        dataUpdateTimer = nil
+        dataUpdateTimer?.cancel()
     }
 
 
@@ -257,16 +254,8 @@ public class CrashReports {
 
     /// Stages metadata that the native reporter copies before registering its fatal handlers.
     private func seedCustomDataBeforeEnable() {
-        var fields: [String: String] = [:]
-        fields[CrashReportCustomDataKeys.buildId.rawValue] = buildId
-        fields[CrashReportCustomDataKeys.sessionId.rawValue] = reporter.sessionId
-
-        guard !fields.isEmpty else {
-            return
-        }
-
         do {
-            try reporter.publish(fields, onlyBeforeEnable: true)
+            try reporter.stageBeforeEnable()
         }
         catch {
             logger.log(level: .warn) {
@@ -303,15 +292,15 @@ public class CrashReports {
         customDataCache.collectDeviceStats(on: deviceDataQueue)
     }
 
-    /// Device data and Session ID is collected every 5 seconds and sent to PLCrashReporter.
+    /// Starts sampling independently of the installer's run loop.
     private func startPollingForDeviceStats() {
-        let repeatSeconds: Double = 5
-        dataUpdateTimer = Timer.scheduledTimer(
-            withTimeInterval: repeatSeconds,
-            repeats: true
-        ) { [weak customDataCache, deviceDataQueue] _ in
-            customDataCache?.collectDeviceStats(on: deviceDataQueue)
+        let timer = DispatchSource.makeTimerSource(queue: deviceDataQueue)
+        timer.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5))
+        timer.setEventHandler { [weak customDataCache] in
+            customDataCache?.sampleDeviceStats()
         }
+        dataUpdateTimer = timer
+        timer.activate()
     }
 
     func send(

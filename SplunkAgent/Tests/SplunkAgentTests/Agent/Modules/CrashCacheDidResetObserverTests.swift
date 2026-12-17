@@ -25,10 +25,8 @@ limitations under the License.
 
     /// Checks the session ID a crash would record while app code observes a session change.
     ///
-    /// The internal transition notification, whose observer refreshes the crash cache, is posted
-    /// before `sessionDidResetNotification`. So every did-reset observer, the app's included, runs
-    /// after the cache holds the new value. PLCrashReporter writes `customData` at the moment of the
-    /// crash, so a crash there records the new session.
+    /// The cache already holds the committed session when the public did-reset observer runs.
+    /// PLCrashReporter reads that cached ID at the moment of a crash.
     final class CrashCacheDidResetObserverTests: XCTestCase {
 
         private typealias SeenValues = LockedValue<(current: String?, cached: String?)>
@@ -46,9 +44,7 @@ limitations under the License.
             let sharedState = SessionBackedSharedState(session: session)
             defer { withExtendedLifetime(sharedState) {} }
             let crashReports = makeCrashCacheReporter(sharedState: sharedState)
-            let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(transitionObserver) }
-            crashReports.refreshCachedSessionId()
+            session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
             XCTAssertEqual(cachedSessionId(in: crashReports), previousId)
 
             let (seen, didResetObserver) = observeDidReset(of: sharedState, crashReports: crashReports)
@@ -68,12 +64,10 @@ limitations under the License.
             let sharedState = SessionBackedSharedState(session: session)
             defer { withExtendedLifetime(sharedState) {} }
             let crashReports = makeCrashCacheReporter(sharedState: sharedState)
-            let transitionObserver = SplunkRum.observeSessionTransitions(for: crashReports)
-            defer { NotificationCenter.default.removeObserver(transitionObserver) }
+            session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
 
             // Installed before the app became active: no session yet.
             session.activate()
-            crashReports.refreshCachedSessionId()
             XCTAssertNil(cachedSessionId(in: crashReports))
 
             let (seen, didResetObserver) = observeDidReset(of: sharedState, crashReports: crashReports)
@@ -88,7 +82,7 @@ limitations under the License.
 
         // MARK: - Helpers
 
-        /// Registers a did-reset observer after the crash observer, as an app would after install.
+        /// Registers a did-reset observer after binding the crash cache, as an app would after install.
         private func observeDidReset(
             of sharedState: SessionBackedSharedState,
             crashReports: CrashReports

@@ -23,11 +23,11 @@ import XCTest
 ///
 /// The module posts its status changes synchronously inside `start()` and `stop()`, so an app that
 /// observes them can call the proxy from inside a module call. The proxy makes such a call right
-/// after the module call in progress returns, on the same thread, and does not wait for itself.
+/// after the module call in progress returns and does not wait for itself.
 ///
 /// A module call can also wait for the thread that handles the session's transitions, as an app's
 /// status observer does with `DispatchQueue.main.sync`. A transition handled meanwhile leaves its
-/// module calls to the thread that makes module calls, and returns.
+/// module calls queued for later, and returns.
 ///
 /// Each test calls the proxy on another thread, so a hang fails the test instead of the test run.
 /// A serial queue stands in for the main thread, where the session posts its transitions.
@@ -176,7 +176,7 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
     ///
     /// The module's start, called off the main thread, hops to the main thread and waits there for
     /// the app's `stop()`, as an app's status observer added with `queue: .main` makes the module's
-    /// status post wait. The stop is queued and runs after the start, on the thread of `start()`.
+    /// status post wait. The stop is queued and runs on main after the start.
     ///
     /// The hop waits with a timeout instead of `DispatchQueue.main.sync`, so a `stop()` that waits for
     /// the start fails the test instead of hanging the test run.
@@ -188,6 +188,8 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         let mainStopReturned = DispatchSemaphore(value: 0)
         let startSawStopReturn = LockedValue(false)
         let callsWhenStopReturned = LockedValue(-1)
+        let stopRan = expectation(description: "The queued stop ran")
+        module.onNextCall(.stop) { stopRan.fulfill() }
         module.onNextCall(.start) { [recording = proxy.recording] in
             DispatchQueue.main.async {
                 recording.stop()
@@ -205,20 +207,21 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
             }
 
         // The main thread runs queued work while it waits here.
-        wait(for: [startReturned], timeout: 5)
+        wait(for: [startReturned, stopRan], timeout: 5)
 
         XCTAssertTrue(startSawStopReturn.value, "stop() on the main thread waited for the module call in progress.")
         XCTAssertEqual(callsWhenStopReturned.value, 1, "stop() on the main thread did not return before its module call.")
         XCTAssertEqual(module.kinds, [.start, .stop], "The queued stop did not run after the start.")
-        XCTAssertEqual(module.calls.map(\.isMainThread), [false, false], "The stop did not run on the thread of start().")
+        XCTAssertEqual(module.calls.map(\.isMainThread), [false, true], "The queued stop did not return to main.")
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
         XCTAssertFalse(proxy.recording.snapshot.recordingRequested)
         try assertProxyStillServesCalls(proxy, module: module)
     }
 
     /// `stop()` and `start()` on the main thread return before their module calls while another
-    /// thread calls the module, and their calls still run there, in order, after its call.
-    func testMainStopAndStartReturnBeforeModuleCalls() throws {
+    /// thread calls the module, then take effect in order on main.
+    @MainActor
+    func testQueuedMainCallsRunInOrderOnMain() async throws {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
@@ -245,9 +248,10 @@ final class SessionReplayProxyReentrancyTests: XCTestCase {
         release.signal()
 
         XCTAssertEqual(startReturned.wait(timeout: .now() + Self.timeout), .success, "start() did not return.")
+        await QueueTurns.mainQueueTurn()
         XCTAssertEqual(kindsWhenMainCallsReturned, [.start], "A main-thread call waited for the module call in progress.")
         XCTAssertEqual(module.kinds, [.start, .stop, .start], "The main-thread calls did not run in order after the start.")
-        XCTAssertEqual(module.calls.map(\.isMainThread), [false, false, false], "A main-thread call did not run on the thread of start().")
+        XCTAssertEqual(module.calls.map(\.isMainThread), [false, true, true], "A queued main-thread call did not return to main.")
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")
         XCTAssertTrue(module.isRecording)
         XCTAssertTrue(proxy.recording.snapshot.recordingRequested)

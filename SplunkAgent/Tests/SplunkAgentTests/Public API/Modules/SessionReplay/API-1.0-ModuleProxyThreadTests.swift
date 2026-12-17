@@ -237,7 +237,8 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
     // MARK: - Concurrent calls
 
-    func testConcurrentCallsMatchRecordingRequest() {
+    @MainActor
+    func testConcurrentCallsMatchRecordingRequest() async {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
         let hasSession = LockedValue(false)
@@ -270,6 +271,7 @@ final class SessionReplayAPI10ModuleProxyThreadTests: XCTestCase {
 
         hasSession.value = true
         postSessionTransition(.created("final"))
+        await QueueTurns.mainQueueTurn()
 
         let recording = proxy.recording.snapshot
         XCTAssertEqual(module.overlaps, 0, "Two module calls ran at the same time.")

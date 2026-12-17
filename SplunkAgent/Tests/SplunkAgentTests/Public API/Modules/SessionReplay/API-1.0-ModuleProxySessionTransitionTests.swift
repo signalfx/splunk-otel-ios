@@ -172,7 +172,8 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
     }
 
 
-    func testQueuedStartIsHeldBeforeEndNotification() {
+    @MainActor
+    func testQueuedStartIsHeldBeforeEndNotification() async {
         let module = RecordingControlSpy()
         let hasSession = LockedValue(true)
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
@@ -182,6 +183,7 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
             // The live session can end before the main-thread notification reaches Replay.
             hasSession.value = false
         }
+        await QueueTurns.mainQueueTurn()
 
         XCTAssertEqual(module.kinds, [.stop])
         XCTAssertTrue(proxy.recording.snapshot.isStartHeld)
@@ -194,7 +196,8 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
         XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
     }
 
-    func testSessionGapReplacesQueuedStart() {
+    @MainActor
+    func testSessionGapReplacesQueuedStart() async {
         let module = RecordingControlSpy()
         let hasSession = LockedValue(true)
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
@@ -206,13 +209,15 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
             hasSession.value = true
             postSessionTransition(.created("second"))
         }
+        await QueueTurns.mainQueueTurn()
 
         XCTAssertEqual(module.kinds, [.stop, .start], "Only the start for the new session should run.")
         XCTAssertTrue(module.isRecording)
         XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
     }
 
-    func testStopCancelsQueuedStartAcrossSessionGap() {
+    @MainActor
+    func testStopCancelsQueuedStartAcrossSessionGap() async {
         let module = RecordingControlSpy()
         let hasSession = LockedValue(true)
         let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
@@ -222,6 +227,7 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
             _ = proxy.stop()
             hasSession.value = false
         }
+        await QueueTurns.mainQueueTurn()
 
         XCTAssertEqual(module.kinds, [.stop, .stop])
         XCTAssertFalse(proxy.recording.snapshot.isStartHeld)

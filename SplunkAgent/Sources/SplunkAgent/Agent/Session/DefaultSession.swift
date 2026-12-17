@@ -27,6 +27,8 @@ class DefaultSession: AgentSession, SessionAttributedActivityTracker {
 
     /// The existing serial queue owns both the current record and the surrounding session transaction.
     private let currentRecord: CurrentRecord
+    /// The session queue owns this publisher, which must never call back into the agent.
+    var crashSessionIdPublisher: (@Sendable (String?) -> Void)?
     let clock: () -> Date
     private let idGenerator: () -> String
     let applicationActivity: () -> ApplicationActivity
