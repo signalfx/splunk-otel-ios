@@ -30,9 +30,9 @@ struct ConfigurationDefaults {
 
     static var globalAttributes = MutableAttributes()
 
-    static var sessionTimeout = 15.0 * 60.0
+    static let sessionTimeout = 15.0 * 60.0
 
-    static var maxSessionLength = 4.0 * 60.0 * 60.0
+    static let maxSessionLength = 4.0 * 60.0 * 60.0
 
     static var recordingEnabled = true
 }

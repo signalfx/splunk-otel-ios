@@ -20,18 +20,38 @@ import Foundation
 /// Implements internal package identification for the Splunk Agent.
 public struct PackageIdentifier: PackageIdentification {
 
+    /// Holds the process identifier for synchronous callers on all deployment targets.
+    private final class DefaultIdentifier: @unchecked Sendable {
+
+        private let lock = NSLock()
+        private var storedValue = "com.splunk.rum"
+
+        var value: String {
+            get { lock.withLock { storedValue } }
+            set { lock.withLock { storedValue = newValue } }
+        }
+    }
+
+    private static let defaultIdentifier = DefaultIdentifier()
+
+
     // MARK: - Package identification
 
-    public static var `default` = "com.splunk.rum"
+    public static var `default`: String {
+        get { defaultIdentifier.value }
+        set { defaultIdentifier.value = newValue }
+    }
 
 
     // MARK: - Package identification methods
 
     public static func `default`(named: String) -> String {
+        let namespace = `default`
+
         guard !named.isEmpty else {
-            return `default`
+            return namespace
         }
 
-        return "\(`default`).\(named)"
+        return "\(namespace).\(named)"
     }
 }

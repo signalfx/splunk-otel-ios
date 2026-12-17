@@ -26,7 +26,11 @@ import Foundation
 /// Every read and change of the session list, including a merge with the stored list, goes through one lock.
 /// Writes to storage happen outside the lock: `UserDefaults` posts `didChangeNotification` before `set`
 /// returns, and an observer of it can read the session list, as `Session.sessionId(for:)` does.
-class SessionsModel {
+///
+/// The lock guards the list, startup cutoff, read failure, observer token, and write state.
+/// The reader, writer, and state reader are independently Sendable. A Mutex-backed state would allow
+/// checked conformance when the deployment floor supports it.
+final class SessionsModel: @unchecked Sendable {
 
     // MARK: - Static constants
 
@@ -41,7 +45,8 @@ class SessionsModel {
 
     // MARK: - Private
 
-    var storage: KeyValueStorage
+    private let storage: UserDefaultsStorage.ReadWriteAccess
+    private let writer: any SessionHistoryWriter
     let storageKey: String
 
     /// Guards the session list, the held-write state and the write state.
@@ -53,11 +58,14 @@ class SessionsModel {
     /// This run's startup time, also used if the prior sessions become readable later.
     private var startupCutoff: Date?
 
-    /// Whether writes wait until the stored list can be read, after the initializer read nothing.
+    /// Holds writes until the protected-data read and the merge are both complete.
     private var isHoldingWrites = false
 
     /// Whether a write was asked for while writes were held.
     private var hasHeldWrite = false
+
+    /// The most recently appended session while prior history was unavailable.
+    private var latestHeldSessionID: String?
 
     /// Whether the list changed since a writer last took it to write.
     private var hasPendingWrite = false
@@ -66,20 +74,15 @@ class SessionsModel {
     private var isWriting = false
 
     private let notificationCenter: NotificationCenter
-    private let protectedDataState: () -> ProtectedDataState
+    private let protectedDataState: ProtectedDataStateReader
     private var protectedDataObserver: NSObjectProtocol?
 
 
     // MARK: - Public
 
-    /// An array of all available sessions in this instance.
+    /// A snapshot of all available sessions in this instance.
     var sessions: [SessionItem] {
-        get {
-            lock.withLock { storedSessions }
-        }
-        set {
-            lock.withLock { storedSessions = newValue }
-        }
+        lock.withLock { storedSessions }
     }
 
     /// Whether the initializer read and decoded a stored session list.
@@ -93,7 +96,7 @@ class SessionsModel {
     /// The error that made reading the stored sessions fail, or `nil`.
     ///
     /// The agent logs it once after activation, when its log processor exists; ``takeReadFailure()`` clears it.
-    private(set) var readFailure: Error?
+    private var readFailure: Error?
 
 
     // MARK: - Initialization
@@ -102,21 +105,23 @@ class SessionsModel {
     ///
     /// - Parameters:
     ///   - named: The `String` with name of this session list.
-    ///   - storage: Instance of key-value storage for data persistence.
+    ///   - storage: The preferences used to read history and, by default, persist it.
+    ///   - writer: An optional replacement for writing history.
     ///   - notificationCenter: The center that posts `protectedDataDidBecomeAvailableNotification`.
-    ///   - protectedDataState: Reads whether protected data is available; called on the main thread.
+    ///   - protectedDataState: Reads whether protected data is available on the main thread.
     init(
         named: String = "sessions",
-        storage: KeyValueStorage = UserDefaultsStorage(),
+        storage: UserDefaultsStorage.ReadWriteAccess = UserDefaultsStorage.ReadWriteAccess(),
+        writer: (any SessionHistoryWriter)? = nil,
         notificationCenter: NotificationCenter = .default,
-        protectedDataState: @escaping () -> ProtectedDataState = ProtectedDataState.current
+        protectedDataState: @escaping ProtectedDataStateReader = { ProtectedDataState.current() }
     ) {
         storageKey = named
         self.storage = storage
+        self.writer = writer ?? storage
         self.notificationCenter = notificationCenter
         self.protectedDataState = protectedDataState
 
-        // Adds previously cached data
         let storedList = Self.read(from: storage, forKey: named)
 
         switch storedList {
@@ -129,11 +134,12 @@ class SessionsModel {
             didReadStoredSessions = false
             holdWritesUntilStorageIsReadable()
 
-        case let .undecodable(error):
+        case .undecodable:
             // The stored value is there but never decodes, so the next save replaces it
             storedSessions = []
             didReadStoredSessions = false
-            readFailure = error
+            readFailure = KeyValueStorageError.storedTypeMismatch
+            storage.logDecodeFailure(forKey: named, as: [SessionItem].self)
         }
     }
 
@@ -163,6 +169,10 @@ extension SessionsModel {
     func append(_ session: SessionItem) {
         lock.withLock {
             storedSessions.append(session)
+
+            if isHoldingWrites {
+                latestHeldSessionID = session.id
+            }
         }
     }
 
@@ -202,15 +212,17 @@ extension SessionsModel {
     /// Performs a cache purge by deleting entries that are too old or bloated.
     func purge() {
         lock.withLock {
-            purgeLocked()
+            Self.purge(&storedSessions)
         }
     }
 
     /// Returns ``readFailure`` and clears it, so the error is reported only once.
     func takeReadFailure() -> Error? {
-        defer { readFailure = nil }
+        lock.withLock {
+            defer { readFailure = nil }
 
-        return readFailure
+            return readFailure
+        }
     }
 }
 
@@ -232,12 +244,25 @@ extension SessionsModel {
         }
 
         #if os(iOS) || os(tvOS) || os(visionOS)
-            protectedDataObserver = notificationCenter.addObserver(
+            let observer = notificationCenter.addObserver(
                 forName: UIApplication.protectedDataDidBecomeAvailableNotification,
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
                 self?.checkProtectedData(isRetry: false)
+            }
+
+            let retained = lock.withLock {
+                guard isHoldingWrites else {
+                    return false
+                }
+
+                protectedDataObserver = observer
+                return true
+            }
+
+            if !retained {
+                notificationCenter.removeObserver(observer)
             }
         #endif
 
@@ -250,10 +275,28 @@ extension SessionsModel {
     /// main queue; if there is still no application object then, this is not a UIKit app.
     private func checkProtectedData(isRetry: Bool) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
-                self?.checkProtectedData(isRetry: isRetry)
+            DispatchQueue.main.async { @MainActor [weak self] in
+                self?.checkProtectedDataOnMain(isRetry: isRetry)
             }
 
+            return
+        }
+
+        #if compiler(>=6.0)
+            MainActor.assumeIsolated {
+                checkProtectedDataOnMain(isRetry: isRetry)
+            }
+        #else
+            // Swift 5.9 cannot call MainActor.assumeIsolated at the package's deployment floor.
+            checkProtectedDataOnMain(isRetry: isRetry)
+        #endif
+    }
+
+    #if compiler(>=6.0)
+        @MainActor
+    #endif
+    private func checkProtectedDataOnMain(isRetry: Bool) {
+        guard lock.withLock({ isHoldingWrites }) else {
             return
         }
 
@@ -269,8 +312,8 @@ extension SessionsModel {
             endHeldWrites()
 
         case .notYetKnown:
-            DispatchQueue.main.async { [weak self] in
-                self?.checkProtectedData(isRetry: true)
+            DispatchQueue.main.async { @MainActor [weak self] in
+                self?.checkProtectedDataOnMain(isRetry: true)
             }
         }
     }
@@ -280,30 +323,41 @@ extension SessionsModel {
     /// Call it only when protected data is available, or there is none to wait for, so an empty read means that
     /// nothing is stored. An undecodable list is left for this run's list to replace.
     private func endHeldWrites() {
-        let (observer, mustWrite) = lock.withLock { () -> (NSObjectProtocol?, Bool) in
+        let effects = lock.withLock { () -> RecoveryEffects in
             guard isHoldingWrites else {
-                return (nil, false)
+                return RecoveryEffects(observer: nil, mustWrite: false, decodeFailed: false)
             }
 
-            if case let .read(stored) = Self.read(from: storage, forKey: storageKey) {
-                storedSessions = Self.merge(stored: stored, current: storedSessions, startupCutoff: startupCutoff)
-                purgeLocked()
+            // A timestamp lookup waits for the merged snapshot once the reread starts.
+            let storedList = Self.read(from: storage, forKey: storageKey)
+            if case let .read(stored) = storedList {
+                storedSessions = Self.recoveredSessions(
+                    stored: stored,
+                    current: storedSessions,
+                    startupCutoff: startupCutoff,
+                    retaining: latestHeldSessionID
+                )
                 hasHeldWrite = true
             }
 
             isHoldingWrites = false
+            latestHeldSessionID = nil
 
             let observer = protectedDataObserver
             protectedDataObserver = nil
 
-            return (observer, hasHeldWrite && requestWriteLocked())
+            return RecoveryEffects(observer: observer, mustWrite: hasHeldWrite && requestWriteLocked(), decodeFailed: storedList.decodeFailed)
         }
 
-        if let observer {
+        if let observer = effects.observer {
             notificationCenter.removeObserver(observer)
         }
 
-        if mustWrite {
+        if effects.decodeFailed {
+            storage.logDecodeFailure(forKey: storageKey, as: [SessionItem].self)
+        }
+
+        if effects.mustWrite {
             writePendingLists()
         }
     }
@@ -340,60 +394,7 @@ extension SessionsModel {
 
             return hasPendingWrite ? storedSessions : nil
         }) {
-            try? storage.update(list, forKey: storageKey)
+            try? writer.updateSessions(list, forKey: storageKey)
         }
-    }
-
-    /// Deletes records that are too old or too many; call it under ``lock``.
-    private func purgeLocked() {
-        // Too old records
-        let monthAgo = Date() - Self.maxDataLifetime
-        deleteLocked(before: monthAgo)
-
-        // Exceeding capacity
-        deleteLocked(exceedingOrder: Self.maxDataCapacity)
-    }
-
-    /// Deletes all records that were created before the specified date.
-    ///
-    /// - Parameter timestamp: The decisive moment for deleting records.
-    func delete(before timestamp: Date) {
-        lock.withLock {
-            deleteLocked(before: timestamp)
-        }
-    }
-
-    /// Deletes all old records whose number exceeds the specified number.
-    ///
-    /// - Parameter position: Position in ordered data from newest to oldest.
-    func delete(exceedingOrder position: Int) {
-        lock.withLock {
-            deleteLocked(exceedingOrder: position)
-        }
-    }
-
-    private func deleteLocked(before timestamp: Date) {
-        storedSessions.removeAll { item in
-            item.start <= timestamp
-        }
-    }
-
-    private func deleteLocked(exceedingOrder position: Int) {
-        guard storedSessions.count > position else {
-            return
-        }
-
-        // At first we need to order data by start timestamp
-        let orderedSessions = storedSessions.sorted { firstItem, secondItem in
-            firstItem.start < secondItem.start
-        }
-
-        // Creates and updates list of session items without
-        // too old items according to their desired order
-        let firstUsedIndex = storedSessions.count - position
-        let updatedSlice = orderedSessions[firstUsedIndex ..< storedSessions.count]
-        let updatedSessions = Array(updatedSlice)
-
-        storedSessions = updatedSessions
     }
 }

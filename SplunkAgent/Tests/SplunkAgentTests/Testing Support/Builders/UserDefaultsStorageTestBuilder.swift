@@ -28,7 +28,7 @@ final class UserDefaultsStorageTestBuilder {
 
     // MARK: - Basic builds
 
-    static func buildCleanStorage(named: String) -> KeyValueStorage {
+    static func buildCleanStorage(named: String) -> UserDefaultsStorage {
         let keysPrefix = "\(PackageIdentifier.default).\(named)."
 
         // Clean storage before test run
@@ -41,7 +41,7 @@ final class UserDefaultsStorageTestBuilder {
     }
 
     /// Builds clean storage that holds the given sessions under the default key, as an earlier launch stored them.
-    static func buildCleanStorage(named: String, storing sessions: [SessionItem]) throws -> KeyValueStorage {
+    static func buildCleanStorage(named: String, storing sessions: [SessionItem]) throws -> UserDefaultsStorage {
         let storage = buildCleanStorage(named: named)
         try storage.update(sessions, forKey: defaultKey)
 

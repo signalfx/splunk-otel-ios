@@ -42,3 +42,18 @@ final class LockedValue<Value: Sendable>: @unchecked Sendable {
         storedValue = value
     }
 }
+
+
+extension LockedValue where Value == Bool {
+    /// Changes a false flag to true once, even when several callbacks compete.
+    func setIfFalse() -> Bool {
+        lock.withLock {
+            guard !storedValue else {
+                return false
+            }
+
+            storedValue = true
+            return true
+        }
+    }
+}

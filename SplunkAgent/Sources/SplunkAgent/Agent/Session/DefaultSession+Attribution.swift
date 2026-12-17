@@ -40,7 +40,7 @@ extension DefaultSession {
     private func historicalIntervalsLocked() -> [(session: SessionItem, end: Date)] {
         let maximumLength = maxSessionLength
         let terminatingSessionId = isTerminating ? currentSession?.id : nil
-        let ordered = sessionsModel.sessions.sorted { $0.start > $1.start }
+        let ordered = sessionHistory.sorted { $0.start > $1.start }
         var groupStart: Date?
         var nextStart: Date?
 

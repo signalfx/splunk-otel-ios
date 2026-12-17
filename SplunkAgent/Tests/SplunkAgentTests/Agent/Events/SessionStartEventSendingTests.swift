@@ -61,6 +61,55 @@ final class SessionStartEventSendingTests: XCTestCase {
         XCTAssertEqual(rotated.attributes?["session.previous_id"], .string("session-1"))
     }
 
+    func testConcurrentTelemetrySendsStartsOnce() throws {
+        let fixture = try makeFixture(activity: .active)
+        // Keep the session's weak owner alive until the recorder has seen the events.
+        defer { withExtendedLifetime(fixture) {} }
+        let session = fixture.session
+        session.activate()
+
+        fixture.clock.advance(by: 14_401)
+        fixture.runDueDeadlines()
+
+        let sessionIds = ["session-1", "session-2"]
+        XCTAssertEqual(heldSessionIds(in: fixture), sessionIds)
+        XCTAssertTrue(recorder.sessionStartEvents.isEmpty)
+
+        let workers = DispatchQueue.global()
+        let submissions = DispatchGroup()
+
+        // Hold the session queue until all workers have submitted competing releases.
+        let submitted = session.synchronized {
+            for _ in 0 ..< 8 {
+                workers.async(group: submissions) {
+                    for sessionId in sessionIds {
+                        session.trackAcceptedTelemetry(forSessionId: sessionId)
+                    }
+                }
+            }
+
+            return submissions.wait(timeout: .now() + 5)
+        }
+        guard submitted == .success else {
+            XCTFail("Telemetry workers did not finish submitting")
+            return
+        }
+
+        // Wait for the recorder to see all queued releases, including any duplicates.
+        let drained = DispatchSemaphore(value: 0)
+        workers.async {
+            session.synchronized {}
+            drained.signal()
+        }
+        guard drained.wait(timeout: .now() + 5) == .success else {
+            XCTFail("Session queue did not finish handling accepted telemetry")
+            return
+        }
+
+        let sentIds = try recorder.sessionStartEvents.map { try XCTUnwrap($0.sessionId) }
+        XCTAssertEqual(sentIds.sorted(), sessionIds)
+    }
+
     func testReplacementAfterTimeoutStartsUnlinked() throws {
         let fixture = try makeFixture(activity: .active)
         fixture.session.activate()

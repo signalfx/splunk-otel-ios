@@ -21,11 +21,17 @@ import Foundation
     import UIKit
 #endif
 
+#if compiler(>=6.0)
+    typealias ProtectedDataStateReader = @MainActor @Sendable () -> ProtectedDataState
+#else
+    typealias ProtectedDataStateReader = @Sendable () -> ProtectedDataState
+#endif
+
 /// Whether the app's protected data can be read, which decides what an empty read of the stored sessions means.
 ///
 /// Before the first unlock after a restart, and while the system prewarms an app, `UserDefaults` reads nothing,
 /// even when values are stored.
-enum ProtectedDataState {
+enum ProtectedDataState: Sendable {
 
     /// Protected data can be read, so an empty read means that nothing is stored.
     case available
@@ -43,11 +49,14 @@ enum ProtectedDataState {
     ///
     /// Call it on the main thread. Outside a UIKit app, as in an app extension, a test runner or on macOS,
     /// there is no protected data to wait for, so the state is ``available``.
+    #if compiler(>=6.0)
+        @MainActor
+    #endif
     static func current() -> Self {
         #if os(iOS) || os(tvOS) || os(visionOS)
             current(
                 isAppBundle: Bundle.main.bundleURL.pathExtension == "app",
-                isProtectedDataAvailable: isSharedApplicationProtectedDataAvailable
+                isProtectedDataAvailable: { isSharedApplicationProtectedDataAvailable() }
             )
         #else
             .available
@@ -78,6 +87,9 @@ enum ProtectedDataState {
     #if os(iOS) || os(tvOS) || os(visionOS)
 
         /// The shared application's `isProtectedDataAvailable`, or `nil` before `UIApplicationMain` creates it.
+        #if compiler(>=6.0)
+            @MainActor
+        #endif
         static func isSharedApplicationProtectedDataAvailable() -> Bool? {
             sharedApplication()?.isProtectedDataAvailable
         }
@@ -86,6 +98,9 @@ enum ProtectedDataState {
         ///
         /// `UIApplication.shared` is imported as non-optional, so it is read through the Objective-C runtime,
         /// which keeps `nil` as `nil`.
+        #if compiler(>=6.0)
+            @MainActor
+        #endif
         private static func sharedApplication() -> UIApplication? {
             let applicationClass: AnyObject = UIApplication.self
             let selector = #selector(getter: UIApplication.shared)

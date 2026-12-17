@@ -31,8 +31,8 @@ final class SessionlessCustomEventPipelineTests: XCTestCase {
         restoreOpenTelemetryGlobalsAtTeardown()
         let first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        var ids = [first, second].makeIterator()
-        let fixture = try SessionLifecycleFixture(activity: .background, idGenerator: { ids.next() ?? "" })
+        let ids = TestIdGenerator(ids: [first, second])
+        let fixture = try SessionLifecycleFixture(activity: .background, idGenerator: { ids.make() })
         stopAtTeardown(fixture.agent)
         let recorder = RecordingTraceExporter()
         let configuration = ConfigurationTestBuilder.buildDefaultWithoutEndpoint()

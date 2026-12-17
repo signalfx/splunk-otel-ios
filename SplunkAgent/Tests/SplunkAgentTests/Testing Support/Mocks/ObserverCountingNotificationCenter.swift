@@ -17,23 +17,29 @@ limitations under the License.
 
 import Foundation
 
-/// A notification center that records the block observers added to it and the observers removed from it.
+/// A notification center that records block observer registration and removal.
 ///
-/// Use it from one thread at a time.
-final class ObserverCountingNotificationCenter: NotificationCenter {
+/// The recording lock protects the tokens. Foundation handles observer delivery.
+final class ObserverCountingNotificationCenter: NotificationCenter, @unchecked Sendable {
 
-    // MARK: - Public
+    private let lock = NSLock()
+    private var addedObservers: [NSObjectProtocol] = []
+    private var removedObservers: [Any] = []
 
-    /// The tokens that ``addObserver(forName:object:queue:using:)`` returned, oldest first.
-    private(set) var addedObservers: [NSObjectProtocol] = []
+    var addedObserverCount: Int {
+        lock.withLock { addedObservers.count }
+    }
 
-    /// The observers passed to ``removeObserver(_:)``, oldest first.
-    private(set) var removedObservers: [Any] = []
+    var removedObserverCount: Int {
+        lock.withLock { removedObservers.count }
+    }
 
     /// Whether every token that was added has been removed.
     var hasRemovedAllAddedObservers: Bool {
-        addedObservers.allSatisfy { added in
-            removedObservers.contains { ($0 as AnyObject) === added }
+        lock.withLock {
+            addedObservers.allSatisfy { added in
+                removedObservers.contains { ($0 as AnyObject) === added }
+            }
         }
     }
 
@@ -47,13 +53,13 @@ final class ObserverCountingNotificationCenter: NotificationCenter {
         using block: @escaping @Sendable (Notification) -> Void
     ) -> any NSObjectProtocol {
         let observer = super.addObserver(forName: name, object: obj, queue: queue, using: block)
-        addedObservers.append(observer)
+        lock.withLock { addedObservers.append(observer) }
 
         return observer
     }
 
     override func removeObserver(_ observer: Any) {
-        removedObservers.append(observer)
+        lock.withLock { removedObservers.append(observer) }
         super.removeObserver(observer)
     }
 }

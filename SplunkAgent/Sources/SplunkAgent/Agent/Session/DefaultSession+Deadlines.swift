@@ -18,7 +18,7 @@ limitations under the License.
 import Foundation
 
 /// A scheduled call for a session deadline that can be cancelled before it runs.
-protocol SessionDeadlineCall: AnyObject {
+protocol SessionDeadlineCall: AnyObject, Sendable {
     func cancel()
 }
 
@@ -48,7 +48,7 @@ final class MainQueueDeadlineCall: SessionDeadlineCall {
 
     // MARK: - Initialization
 
-    init(at deadline: DispatchWallTime, leeway: DispatchTimeInterval = defaultLeeway, call: @escaping () -> Void) {
+    init(at deadline: DispatchWallTime, leeway: DispatchTimeInterval = defaultLeeway, call: @escaping @Sendable () -> Void) {
         self.leeway = leeway
 
         timer = DispatchSource.makeTimerSource(queue: .main)
@@ -105,8 +105,7 @@ extension DefaultSession {
     /// deadline before ``startRefreshing()``, after termination or with no session. Callers must hold the
     /// access queue.
     func scheduleDeadlineLocked() {
-        deadlineCall?.cancel()
-        deadlineCall = nil
+        cancelDeadlineCallLocked()
 
         guard let deadline = nextDeadlineLocked() else {
             return
@@ -114,7 +113,7 @@ extension DefaultSession {
 
         let earliestCall = lastDeadlineCallRun.map { min($0, clock()).addingTimeInterval(Self.minimumDeadlineCallInterval) } ?? deadline
 
-        deadlineCall = scheduleDeadline(max(deadline, earliestCall)) { [weak self] in
+        setDeadlineCallLocked(at: max(deadline, earliestCall)) { [weak self] in
             self?.deadlineDidPass()
         }
     }
@@ -164,7 +163,7 @@ extension DefaultSession {
     /// notifications on the main thread. A wall-clock deadline is used because the default dispatch clock stops while the
     /// device sleeps. The timer's leeway is explicit (see ``MainQueueDeadlineCall``), because
     /// `DispatchQueue.asyncAfter` would let a 4-hour or 15-minute call run up to 60 seconds late.
-    static func scheduleOnMainQueue(at deadline: Date, call: @escaping () -> Void) -> SessionDeadlineCall? {
+    static func scheduleOnMainQueue(at deadline: Date, call: @escaping @Sendable () -> Void) -> SessionDeadlineCall? {
         let delay = max(0, deadline.timeIntervalSinceNow)
 
         return MainQueueDeadlineCall(at: .now() + delay, call: call)
@@ -181,21 +180,6 @@ extension DefaultSession {
 
 
     // MARK: - Limit changes
-
-    /// Observes changes of the session limits from the remote configuration.
-    ///
-    /// The observer is kept and removed with the lifecycle observers.
-    func observeSessionLimitChanges() {
-        let observer = notificationCenter.addObserver(
-            forName: ConfigurationHandler.sessionLimitsDidChangeNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            self?.sessionLimitsDidChange()
-        }
-
-        lifecycleObservers.append(observer)
-    }
 
     /// Ends or rotates a session that the new limits have expired, then reschedules the deadline.
     ///

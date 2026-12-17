@@ -43,12 +43,12 @@ limitations under the License.
         func testPageSeesSessionNoSessionAndNextSession() async throws {
             try await BrowserRumStubPage.warmUp()
 
-            var now = Date()
-            var activity = ApplicationActivity.active
+            let clock = DefaultSessionTests.TestClock(now: Date())
+            let activity = DefaultSessionTests.TestActivity(.active)
             let lifecycle = NotificationCenter()
 
             // The application is active at install, so session A starts at activation
-            let session = makeSession(clock: { now }, activity: { activity }, notificationCenter: lifecycle)
+            let session = makeSession(clock: { clock.now }, activity: { activity.value }, notificationCenter: lifecycle)
             let agent = try AgentTestBuilder.build(with: ConfigurationTestBuilder.buildDefault(), session: session)
             agent.webViewProxy = WebView(module: WebViewInstrumentation(), sharedState: agent.sharedState, notificationCenter: lifecycle)
             XCTAssertEqual(session.currentSessionId, Self.firstSessionId)
@@ -72,10 +72,10 @@ limitations under the License.
             try await assertPull(returns: Self.firstSessionId, from: page, in: webView)
 
             // No session: the grace period expires in the background, and the return ends A without a replacement
-            activity = .background
+            activity.value = .background
             lifecycle.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-            now += Self.sessionTimeout + 1
-            activity = .inactive
+            clock.advance(by: Self.sessionTimeout + 1)
+            activity.value = .inactive
 
             let ended = try await page.nextMessage(.change) {
                 lifecycle.post(name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -84,7 +84,7 @@ limitations under the License.
             try await assertPage(page, in: webView, after: ended, holds: "", hasMetadata: false)
 
             // Session B: the application becomes active
-            activity = .active
+            activity.value = .active
 
             let started = try await page.nextMessage(.change) {
                 lifecycle.post(name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -146,17 +146,17 @@ limitations under the License.
         ///
         /// A private center keeps live agent objects left by other tests from reacting to them.
         private func makeSession(
-            clock: @escaping () -> Date,
-            activity: @escaping () -> ApplicationActivity,
+            clock: @escaping @Sendable () -> Date,
+            activity: @escaping @Sendable () -> ApplicationActivity,
             notificationCenter: NotificationCenter
         ) -> DefaultSession {
-            var sessionIds = [Self.firstSessionId, Self.secondSessionId].makeIterator()
+            let sessionIds = TestIdGenerator(ids: [Self.firstSessionId, Self.secondSessionId], fallback: "unexpected-session")
             let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "WebViewSessionGapTests")
 
             let session = DefaultSession(
                 sessionsModel: SessionsModel(storage: storage),
                 clock: clock,
-                idGenerator: { sessionIds.next() ?? "unexpected-session" },
+                idGenerator: { sessionIds.make() },
                 notificationCenter: notificationCenter,
                 applicationActivity: activity,
                 scheduleDeadline: { _, _ in nil }

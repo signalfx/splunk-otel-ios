@@ -26,7 +26,7 @@ extension DefaultSession {
     /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared`, so an observer can
     /// read the installed agent there. On the main thread, the did-reset notification is posted before
     /// this method returns. From another thread, it is posted later on the main queue. The internal
-    /// transition notification follows it.
+    /// transition notification precedes it.
     ///
     /// The notifications are posted once. A rotation or an end posts them first if they are still held,
     /// and the termination drops them; a later call then posts nothing. `install` calls

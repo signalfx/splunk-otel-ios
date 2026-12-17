@@ -79,7 +79,7 @@ extension SplunkRum {
         )
 
         // Links the current session with the agent, then starts it
-        (agent.currentSession as? DefaultSession)?.owner = agent
+        (agent.currentSession as? DefaultSession)?.attachOwner(agent)
         (agent.currentSession as? DefaultSession)?.activate()
 
         if let sessionReplay {
@@ -99,7 +99,7 @@ extension SplunkRum {
 
     // MARK: - Private methods
 
-    private static func buildStorage(named: String) -> KeyValueStorage {
+    private static func buildStorage(named: String) -> UserDefaultsStorage {
         let keysPrefix = "\(PackageIdentifier.default).\(named)."
 
         let storage = UserDefaultsStorage()

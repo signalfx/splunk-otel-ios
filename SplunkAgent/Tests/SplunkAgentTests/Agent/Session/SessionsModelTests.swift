@@ -34,21 +34,29 @@ final class SessionsModelTests: XCTestCase {
 
     // MARK: - Basic logic
 
-    func testInitialization() {
+    func testInitialization() throws {
         // Default instance
         let defaultModel = SessionsModel()
         XCTAssertNotNil(defaultModel)
 
         // Customized instance
         let name = "sessionsTest"
-        let storage = UserDefaultsStorage()
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: #function)
+        UserDefaultsUtils.cleanItem(prefix: storage.keysPrefix, key: name)
+        defer { UserDefaultsUtils.cleanItem(prefix: storage.keysPrefix, key: name) }
 
         let customizedModel = SessionsModel(named: name, storage: storage)
         XCTAssertNotNil(customizedModel)
         XCTAssertEqual(customizedModel.storageKey, name)
 
-        let assignedStorage = customizedModel.storage as? UserDefaultsStorage
-        XCTAssertTrue(assignedStorage === storage)
+        let record = Self.wholeSecondSession(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", startingAgo: 0, closed: nil)
+        customizedModel.append(record)
+        customizedModel.sync()
+
+        let persisted: [SessionItem]? = try storage.read(forKey: name)
+        let defaultList: [SessionItem]? = try storage.read(forKey: storageKey)
+        XCTAssertEqual(persisted, [record])
+        XCTAssertNil(defaultList)
     }
 
     func testBasicLogic() {
@@ -104,7 +112,7 @@ final class SessionsModelTests: XCTestCase {
 
         // We need add some data
         let sampleData = buildSampleData()
-        sessionModel.sessions.append(contentsOf: sampleData)
+        sampleData.forEach(sessionModel.append)
 
 
         // Save data in storage
@@ -140,37 +148,30 @@ final class SessionsModelTests: XCTestCase {
     // MARK: - Storage utils
 
     func testStorageUtils() {
-        let testName = "storageUtilsTest"
-        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: testName)
-        let sessionModel = SessionsModel(storage: storage)
-
-        // We need to add some data
-        let sampleData = buildSampleData()
-        sessionModel.sessions.append(contentsOf: sampleData)
-
-        let oldestItem = sessionModel.sessions[0]
+        var sampleData = buildSampleData()
+        let oldestItem = sampleData[0]
 
 
         // Delete items that exceed the allowed order
         // 120 session items should left
-        sessionModel.delete(exceedingOrder: 120)
-        XCTAssertEqual(sessionModel.sessions.count, 120)
+        SessionsModel.delete(exceedingOrder: 120, in: &sampleData)
+        XCTAssertEqual(sampleData.count, 120)
 
         // Delete all outdated sessions
         let oneWeekInterval: TimeInterval = 7 * 24 * 60 * 60
         let weekAgo = Date() - oneWeekInterval
-        sessionModel.delete(before: weekAgo)
+        SessionsModel.delete(before: weekAgo, in: &sampleData)
 
         // 14 session items should left (according to sample data)
-        XCTAssertEqual(sessionModel.sessions.count, 14)
+        XCTAssertEqual(sampleData.count, 14)
 
         // Older items should be deleted first
-        let containedItem = sessionModel.sessions.first(where: { sessionItem in
+        let containedItem = sampleData.first(where: { sessionItem in
             sessionItem == oldestItem
         })
         XCTAssertNil(containedItem)
 
-        let containsOldItems = sessionModel.sessions.contains { sessionItem in
+        let containsOldItems = sampleData.contains { sessionItem in
             sessionItem.start < weekAgo
         }
         XCTAssertFalse(containsOldItems)
@@ -191,15 +192,13 @@ final class SessionsModelTests: XCTestCase {
             let cutoff = current.start - 30
 
             for unlockBeforeStartup in [false, true] {
-                let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(
-                    named: "heldWritesTest-\(unlockBeforeStartup)",
-                    storing: [earlier]
-                )
-                let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
+                let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "heldWritesTest-\(unlockBeforeStartup)")
                 let notificationCenter = NotificationCenter()
-                let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) {
-                    unreadableStorage.isReadable ? .available : .unavailable
+                let isProtectedDataAvailable = LockedValue(false)
+                let sessionModel = SessionsModel(storage: storage, notificationCenter: notificationCenter) {
+                    isProtectedDataAvailable.value ? .available : .unavailable
                 }
+                try storage.update([earlier], forKey: storageKey)
 
                 if !unlockBeforeStartup {
                     sessionModel.prepareForSessionStartup(at: cutoff)
@@ -209,7 +208,7 @@ final class SessionsModelTests: XCTestCase {
 
                 XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [earlier])
 
-                unreadableStorage.isReadable = true
+                isProtectedDataAvailable.value = true
                 notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
 
                 if unlockBeforeStartup {
@@ -227,13 +226,11 @@ final class SessionsModelTests: XCTestCase {
         /// An availability notification while protected data is still unavailable reads and writes nothing.
         func testHeldWritesStayHeldWhenStorageStillReadsNothing() throws {
             let earlier = Self.wholeSecondSession(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", startingAgo: 60, closed: true)
-            let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: "stillUnreadableTest", storing: [earlier])
+            let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "stillUnreadableTest")
             let notificationCenter = NotificationCenter()
 
-            let sessionModel = SessionsModel(
-                storage: UnreadableKeyValueStorage(wrapping: storage),
-                notificationCenter: notificationCenter
-            ) { .unavailable }
+            let sessionModel = SessionsModel(storage: storage, notificationCenter: notificationCenter) { .unavailable }
+            try storage.update([earlier], forKey: storageKey)
             sessionModel.append(Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil))
 
             notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
@@ -246,17 +243,17 @@ final class SessionsModelTests: XCTestCase {
         func testUndecodableStoredListReadAfterProtectedDataIsAvailableIsReplaced() throws {
             let current = Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil)
             let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "undecodableAfterUnlockTest")
-            try storage.update("not a session history", forKey: storageKey)
-            let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
             let notificationCenter = NotificationCenter()
+            let isProtectedDataAvailable = LockedValue(false)
 
-            let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) {
-                unreadableStorage.isReadable ? .available : .unavailable
+            let sessionModel = SessionsModel(storage: storage, notificationCenter: notificationCenter) {
+                isProtectedDataAvailable.value ? .available : .unavailable
             }
+            try storage.update("not a session history", forKey: storageKey)
             sessionModel.append(current)
             sessionModel.sync()
 
-            unreadableStorage.isReadable = true
+            isProtectedDataAvailable.value = true
             notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
 
             XCTAssertEqual(sessionModel.sessions, [current])
@@ -269,22 +266,22 @@ final class SessionsModelTests: XCTestCase {
         /// notification ends the hold before that check runs.
         func testAvailabilityCheckAfterTheHoldEndedReadsAndWritesNothing() throws {
             let earlier = Self.wholeSecondSession(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", startingAgo: 60, closed: true)
-            let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: "lateCheckTest", storing: [earlier])
-            let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
+            let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "lateCheckTest")
+            let historyStorage = storage.makeReadWriteAccess()
             let notificationCenter = NotificationCenter()
 
             // Blocking the main thread keeps the model's main-queue check waiting until the hold has ended
-            var createdModel: SessionsModel?
+            let createdModel = LockedValue<SessionsModel?>(nil)
             let created = DispatchSemaphore(value: 0)
             DispatchQueue.global()
                 .async {
-                    createdModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) { .available }
+                    createdModel.value = SessionsModel(storage: historyStorage, notificationCenter: notificationCenter) { .available }
                     created.signal()
                 }
-            created.wait()
-            let sessionModel = try XCTUnwrap(createdModel)
+            XCTAssertEqual(created.wait(timeout: .now() + 5), .success)
+            let sessionModel = try XCTUnwrap(createdModel.value)
 
-            unreadableStorage.isReadable = true
+            try storage.update([earlier], forKey: storageKey)
             notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
             XCTAssertEqual(sessionModel.sessions, [earlier])
 
@@ -311,17 +308,17 @@ final class SessionsModelTests: XCTestCase {
     func testHeldWritesWaitOneMainQueueTurnBeforeTheApplicationExists() throws {
         let current = Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil)
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "notYetKnownTest")
-        var stateReads = 0
+        let stateReads = LockedValue(0)
 
         let sessionModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter()) {
-            stateReads += 1
+            stateReads.value += 1
 
             return .notYetKnown
         }
         sessionModel.append(current)
         sessionModel.sync()
 
-        XCTAssertEqual(stateReads, 1)
+        XCTAssertEqual(stateReads.value, 1)
         XCTAssertNil(try storage.read(forKey: storageKey) as [SessionItem]?)
 
         let mainQueueTurn = expectation(description: "The model's second check has run.")
@@ -330,7 +327,7 @@ final class SessionsModelTests: XCTestCase {
         }
         wait(for: [mainQueueTurn], timeout: 5)
 
-        XCTAssertEqual(stateReads, 2)
+        XCTAssertEqual(stateReads.value, 2)
         XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [current])
     }
 

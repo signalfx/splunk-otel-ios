@@ -60,6 +60,7 @@ struct ProtectedDataStateTests {
 
         /// The test runner is not an app, so it has no application object: the read gives `nil` instead of trapping.
         @Test
+        @MainActor
         func readingTheSharedApplicationOutsideAnAppGivesNil() throws {
             try #require(Bundle.main.bundleURL.pathExtension != "app")
 

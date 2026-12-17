@@ -81,7 +81,7 @@ final class DefaultSessionTestBuilder {
     /// other tests change nothing.
     static func buildCompatibility(
         named: String,
-        clock: @escaping () -> Date,
+        clock: @escaping @Sendable () -> Date,
         notificationCenter: NotificationCenter
     ) -> DefaultSession {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
@@ -107,7 +107,7 @@ final class DefaultSessionTestBuilder {
     static func build(
         named: String,
         notificationCenter: NotificationCenter,
-        applicationActivity: @escaping () -> ApplicationActivity
+        applicationActivity: @escaping @Sendable () -> ApplicationActivity
     ) -> DefaultSession {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
         let sessionModel = SessionsModel(storage: storage)
@@ -130,9 +130,7 @@ final class DefaultSessionTestBuilder {
     static func activateDiscardingCreation(_ session: DefaultSession) {
         session.activate(waitsForInstall: true)
         session.dropInitialSessionNotification()
-        session.synchronized {
-            session.pendingSessionStarts.removeAll()
-        }
+        session.resetPendingSessionStartsForTests()
         session.startRefreshing()
     }
 

@@ -21,31 +21,36 @@ extension DefaultSession {
 
     // MARK: - Session records
 
-    /// Writes the session list to storage.
-    ///
-    /// Call it outside the access queue: `UserDefaults` posts `didChangeNotification` on the writing thread
-    /// before the write returns, and an observer of it can look up a session, which takes the access queue.
-    func saveSessions() {
-        sessionsModel.sync()
+    var currentSessionId: String? {
+        currentSession?.id
     }
 
-    /// Stores the current session's end in the session list.
-    ///
-    /// The list is not written here: callers call ``saveSessions()`` after they leave the access queue.
-    func storeEndOfCurrentSessionLocked(at timestamp: Date) -> SessionItem? {
-        guard var session = currentSession else {
-            return nil
+    var currentSessionItem: SessionItem? {
+        currentSession
+    }
+
+    var currentSessionStart: Date? {
+        currentSession?.start
+    }
+
+    func closeCurrentSessionLocked(at timestamp: Date) {
+        guard let session = finishCurrentSessionLocked(at: timestamp, keepingCurrent: false) else {
+            return
         }
 
-        session.close(at: timestamp)
-        sessionsModel.update(session)
-
-        return session
+        logger.log(level: .info) {
+            "Current session (id \(session.id)) has been closed."
+        }
     }
 
-    func closePersistedSession(at timestamp: Date) {
-        if sessionsModel.prepareForSessionStartup(at: timestamp) != nil {
-            saveSessions()
+    /// Termination telemetry from later observers still carries the current session ID.
+    func closeCurrentSessionForTerminationLocked(at timestamp: Date) {
+        guard let session = finishCurrentSessionLocked(at: timestamp, keepingCurrent: true) else {
+            return
+        }
+
+        logger.log(level: .info) {
+            "Current session (id \(session.id)) has been closed at termination."
         }
     }
 
@@ -59,7 +64,7 @@ extension DefaultSession {
     /// - Returns: The logged message, or `nil` when there is no error or it was logged already.
     @discardableResult
     func logStoredSessionsReadFailure() -> String? {
-        guard let error = synchronized({ sessionsModel.takeReadFailure() }) else {
+        guard let error = takeSessionHistoryReadFailure() else {
             return nil
         }
 

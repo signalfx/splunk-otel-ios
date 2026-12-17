@@ -40,38 +40,38 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
 
     func testForegroundBeforeLaunchStateReadSettlesExpiredStay() {
         let center = NotificationCenter()
-        var stateRead: (() -> Void)?
+        let stateRead = LockedValue<(@Sendable () -> Void)?>(nil)
         let session = makeSession(
             center: center,
             activity: {
-                stateRead?()
+                stateRead.value?()
                 return .active
             }
         )
         session.testSessionTimeout = -1
-        var first: String?
-        stateRead = { [weak session] in
-            first = session?.currentSessionId
+        let first = LockedValue<String?>(nil)
+        stateRead.value = { [weak session] in
+            first.value = session?.currentSessionId
             center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         }
 
         session.activate(waitsForInstall: true)
         session.startRefreshing()
 
-        XCTAssertNotNil(first)
-        XCTAssertNotEqual(session.currentSessionId, first)
+        XCTAssertNotNil(first.value)
+        XCTAssertNotEqual(session.currentSessionId, first.value)
     }
 
     func testDeferredExpiryPreservesLaterBackgroundEntry() throws {
         let center = NotificationCenter()
         let clock = DefaultSessionTests.TestClock(now: Date())
-        var deadline: Date?
+        let deadline = LockedValue<Date?>(nil)
         let session = makeSession(
             center: center,
             clock: { clock.now },
             activity: { .active },
             schedule: { date, _ in
-                deadline = date
+                deadline.value = date
                 return nil
             }
         )
@@ -88,7 +88,7 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
 
         XCTAssertNotEqual(session.currentSessionId, first)
         XCTAssertEqual(session.enterBackground, laterEntry)
-        XCTAssertEqual(deadline, laterEntry.addingTimeInterval(900))
+        XCTAssertEqual(deadline.value, laterEntry.addingTimeInterval(900))
     }
 
     func testExpiryPreservesEntryDuringWillReset() throws {
@@ -120,22 +120,22 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
 
     func testStoppedSessionIgnoresStaleCallbackAndExpiredForeground() throws {
         let center = NotificationCenter()
-        var scheduled: (() -> Void)?
-        var scheduleCount = 0
+        let scheduled = LockedValue<(@Sendable () -> Void)?>(nil)
+        let scheduleCount = DefaultSessionTests.LockedCounter()
         let session = makeSession(
             center: center,
             activity: { .active },
             schedule: { _, call in
-                scheduled = call
-                scheduleCount += 1
+                scheduled.value = call
+                scheduleCount.increment()
                 return nil
             }
         )
         session.activate(waitsForInstall: true)
         session.startRefreshing()
-        let callback = try XCTUnwrap(scheduled)
+        let callback = try XCTUnwrap(scheduled.value)
         let first = session.currentSessionId
-        let initialCount = scheduleCount
+        let initialCount = scheduleCount.value
 
         session.stopAutomaticRefresh()
         session.testSessionTimeout = -1
@@ -144,7 +144,7 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
         callback()
 
         XCTAssertEqual(session.currentSessionId, first)
-        XCTAssertEqual(scheduleCount, initialCount)
+        XCTAssertEqual(scheduleCount.value, initialCount)
     }
 
     func testBackgroundTimeoutRotationUsesCommitTimeAndHasNoPreviousId() throws {
@@ -180,9 +180,9 @@ final class DefaultSessionBackgroundBookkeepingTests: XCTestCase {
 
     private func makeSession(
         center: NotificationCenter,
-        clock: @escaping () -> Date = Date.init,
-        activity: @escaping () -> ApplicationActivity,
-        schedule: @escaping (Date, @escaping () -> Void) -> SessionDeadlineCall? = { _, _ in nil }
+        clock: @escaping @Sendable () -> Date = { Date() },
+        activity: @escaping @Sendable () -> ApplicationActivity,
+        schedule: @escaping @Sendable (Date, @escaping @Sendable () -> Void) -> SessionDeadlineCall? = { _, _ in nil }
     ) -> DefaultSession {
         DefaultSession(
             sessionsModel: SessionsModel(
