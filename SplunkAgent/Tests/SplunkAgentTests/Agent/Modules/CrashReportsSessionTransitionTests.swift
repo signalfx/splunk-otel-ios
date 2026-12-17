@@ -54,7 +54,7 @@ limitations under the License.
             let session = DefaultSession(
                 sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)),
                 clock: { clock.now },
-                idGenerator: DefaultSessionTests.TestIdGenerator().make,
+                idGenerator: { [ids = TestIdGenerator()] in ids.make() },
                 notificationCenter: lifecycle,
                 applicationActivity: { activity.value },
                 scheduleDeadline: { deadline, call in

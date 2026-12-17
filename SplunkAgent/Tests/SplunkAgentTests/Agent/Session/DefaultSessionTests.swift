@@ -110,7 +110,10 @@ final class DefaultSessionTests: XCTestCase {
                 activated.fulfill()
             }
 
-        wait(for: [activated, created], timeout: 5)
+        guard XCTWaiter.wait(for: [activated, created], timeout: 5) == .completed else {
+            XCTFail("The worker and queued activation did not finish")
+            return
+        }
 
         XCTAssertEqual(session.currentSessionId, "session-1")
         XCTAssertEqual(createdOnMainThread.value, true)
@@ -151,7 +154,7 @@ final class DefaultSessionTests: XCTestCase {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: #function)
         let model = SessionsModel(storage: storage)
         let start = Date().addingTimeInterval(-60)
-        model.sessions = [SessionItem(id: "old-session", start: start)]
+        model.append(SessionItem(id: "old-session", start: start))
         model.sync()
         let clock = TestClock(now: Date())
 
@@ -173,12 +176,12 @@ final class DefaultSessionTests: XCTestCase {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: #function)
         let model = SessionsModel(storage: storage)
         let start = Date().addingTimeInterval(-20_000)
-        model.sessions = [SessionItem(id: "old-session", start: start)]
+        model.append(SessionItem(id: "old-session", start: start))
         model.sync()
 
         let session = DefaultSession(
             sessionsModel: model,
-            clock: Date.init,
+            clock: { Date() },
             applicationActivity: { .inactive },
             scheduleDeadline: { _, _ in nil }
         )
@@ -241,37 +244,9 @@ extension DefaultSessionTests {
     struct Fixture {
         let session: DefaultSession
         let model: SessionsModel
+        let historyStorage: UserDefaultsStorage.ReadWriteAccess
         let clock: TestClock
         let activity: TestActivity
-    }
-
-    final class TestActivity {
-        var value: ApplicationActivity
-
-        init(_ value: ApplicationActivity) {
-            self.value = value
-        }
-    }
-
-    final class TestClock {
-        var now: Date
-
-        init(now: Date) {
-            self.now = now
-        }
-
-        func advance(by interval: TimeInterval) {
-            now = now.addingTimeInterval(interval)
-        }
-    }
-
-    final class TestIdGenerator {
-        private var next = 0
-
-        func make() -> String {
-            next += 1
-            return "session-\(next)"
-        }
     }
 
     /// A flag that one thread sets and another reads.
@@ -323,8 +298,8 @@ extension DefaultSessionTests {
         notificationCenter: NotificationCenter = NotificationCenter(),
         scheduler: ManualDeadlineScheduler? = nil
     ) -> Fixture {
-        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)
-        let model = SessionsModel(storage: storage)
+        let historyStorage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString).makeReadWriteAccess()
+        let model = SessionsModel(storage: historyStorage)
         let clock = TestClock(now: Date())
         let ids = TestIdGenerator()
         let currentActivity = TestActivity(activity)
@@ -332,7 +307,7 @@ extension DefaultSessionTests {
             sessionsModel: model,
             allowBackgroundSessionCreation: allowBackgroundSessionCreation,
             clock: { clock.now },
-            idGenerator: ids.make,
+            idGenerator: { ids.make() },
             notificationCenter: notificationCenter,
             applicationActivity: { currentActivity.value },
             scheduleDeadline: { deadline, call in
@@ -340,7 +315,7 @@ extension DefaultSessionTests {
             }
         )
 
-        return Fixture(session: session, model: model, clock: clock, activity: currentActivity)
+        return Fixture(session: session, model: model, historyStorage: historyStorage, clock: clock, activity: currentActivity)
     }
 
     /// Records reset notifications with the session that is current while each one is delivered.

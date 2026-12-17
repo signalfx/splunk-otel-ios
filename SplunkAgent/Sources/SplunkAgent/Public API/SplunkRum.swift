@@ -42,6 +42,7 @@ public class SplunkRum: ObservableObject {
     var appStateManager: AgentAppStateManager
     lazy var sharedState: AgentSharedState = DefaultSharedState(for: self)
 
+    let currentScreenName = CurrentScreenName()
     lazy var runtimeAttributes: AgentRuntimeAttributes = DefaultRuntimeAttributes(for: self)
 
     let logProcessor: LogProcessor
@@ -292,7 +293,7 @@ public class SplunkRum: ObservableObject {
         initializeEvents["agent_instance_initialized"] = Date()
 
         // Links the current session with the agent
-        (currentSession as? DefaultSession)?.owner = self
+        (currentSession as? DefaultSession)?.attachOwner(self)
 
         // The agent is running, so we set the corresponding status
         currentStatus = .running

@@ -28,7 +28,7 @@ final class DefaultSessionStartTests: XCTestCase {
 
     // MARK: - Private
 
-    /// Keeps agents alive, as a session only holds an unowned reference to its agent.
+    /// Keeps the sessions' weak owners alive for the tests.
     private var retainedAgents: [SplunkRum] = []
 
     /// Waiting time for asserting that an event is not sent.
@@ -95,10 +95,12 @@ final class DefaultSessionStartTests: XCTestCase {
         let (defaultSession, eventManager) = try buildSession(named: "rotationKeepTest")
         let replacedSessionId = try XCTUnwrap(defaultSession.currentSessionId)
 
+        let agent = try XCTUnwrap(retainedAgents.last)
+
         // The new session starts on screen A, and its first telemetry comes from screen B
-        defaultSession.owner?.runtimeAttributes.updateScreenName("ScreenA")
+        agent.runtimeAttributes.updateScreenName("ScreenA")
         defaultSession.rotateSession()
-        defaultSession.owner?.runtimeAttributes.updateScreenName("ScreenB")
+        agent.runtimeAttributes.updateScreenName("ScreenB")
 
         // The new session sends its own start first, not linked to the replaced session,
         // and with the screen shown when it started
@@ -148,8 +150,9 @@ final class DefaultSessionStartTests: XCTestCase {
 
         let replacedSessionId = try XCTUnwrap(defaultSession.currentSessionId)
         let replacedSessionStart = defaultSession.currentSessionStart
+        let agent = try XCTUnwrap(retainedAgents.last)
 
-        defaultSession.owner?.runtimeAttributes.updateScreenName("ScreenA")
+        agent.runtimeAttributes.updateScreenName("ScreenA")
         defaultSession.rotateSession()
 
         // Telemetry of the replaced session, buffered before the rotation, is exported afterwards
@@ -288,7 +291,7 @@ final class DefaultSessionStartTests: XCTestCase {
     private func buildSession(
         named name: String,
         interceptor: ((SpanData) -> SpanData?)? = nil,
-        clock: @escaping () -> Date = Date.init
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) throws -> (DefaultSession, MockEventManager) {
         try buildSession(named: name, interceptor: interceptor, eventManagerType: MockEventManager.self, clock: clock)
     }
@@ -301,7 +304,7 @@ final class DefaultSessionStartTests: XCTestCase {
         named name: String,
         interceptor: ((SpanData) -> SpanData?)?,
         eventManagerType _: Manager.Type,
-        clock: @escaping () -> Date = Date.init
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) throws -> (DefaultSession, Manager) {
         // Without an endpoint, the exporter writes to pending storage and creates no background `URLSession`.
         // Creating one blocks the export queue until `nsurlsessiond` replies, which on a simulator that has
@@ -315,7 +318,6 @@ final class DefaultSessionStartTests: XCTestCase {
         )
 
         let agent = try AgentTestBuilder.build(with: configuration, session: defaultSession)
-        defaultSession.owner = agent
 
         // The event manager registers its pipeline as the global one. Instrumentation that other tests
         // left running (for example their remote configuration requests) would then end spans in this

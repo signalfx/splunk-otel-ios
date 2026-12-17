@@ -215,8 +215,8 @@ extension SplunkRum {
 
         // Synchronously update runtime screen.name on every screen-name change
         // so spans started immediately afterwards carry the new value.
-        navigationModule.setScreenNameObserver { [runtimeAttributes] newValue in
-            runtimeAttributes.updateScreenName(newValue)
+        navigationModule.setScreenNameObserver { [currentScreenName] newValue in
+            currentScreenName.set(newValue)
         }
 
         // Async fanout: public callback and crash-report propagation.

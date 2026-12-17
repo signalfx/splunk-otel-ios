@@ -21,26 +21,34 @@ import Foundation
 
 /// An application state that a test sets and changes, read by a `DefaultSession` through ``read()``.
 ///
-/// With `unknownOffMainThread`, a read off the main thread is `.unknown`, as the real read is. Use it
-/// from one thread at a time.
-final class ApplicationActivityStub {
+/// With `unknownOffMainThread`, a read off the main thread is `.unknown`, as the real read is.
+/// The lock guards the activity and read count when the session reads this stub from another thread.
+/// A Swift Mutex could provide checked conformance once the minimum OS supports it.
+final class ApplicationActivityStub: @unchecked Sendable {
+
+    private let lock = NSLock()
+    private var storedActivity: ApplicationActivity
+    private var storedReadCount = 0
 
     // MARK: - Public
 
     /// The state that the next ``read()`` returns.
-    var activity: ApplicationActivity
+    var activity: ApplicationActivity {
+        get { lock.withLock { storedActivity } }
+        set { lock.withLock { storedActivity = newValue } }
+    }
 
     /// Whether a read off the main thread returns `.unknown` instead of ``activity``.
     let unknownOffMainThread: Bool
 
     /// How many times the session has read the state.
-    private(set) var readCount = 0
+    var readCount: Int { lock.withLock { storedReadCount } }
 
 
     // MARK: - Initialization
 
     init(_ activity: ApplicationActivity, unknownOffMainThread: Bool = false) {
-        self.activity = activity
+        storedActivity = activity
         self.unknownOffMainThread = unknownOffMainThread
     }
 
@@ -48,12 +56,14 @@ final class ApplicationActivityStub {
     // MARK: - Reading
 
     func read() -> ApplicationActivity {
-        readCount += 1
+        lock.withLock {
+            storedReadCount += 1
 
-        if unknownOffMainThread, !Thread.isMainThread {
-            return .unknown
+            if unknownOffMainThread, !Thread.isMainThread {
+                return .unknown
+            }
+
+            return storedActivity
         }
-
-        return activity
     }
 }

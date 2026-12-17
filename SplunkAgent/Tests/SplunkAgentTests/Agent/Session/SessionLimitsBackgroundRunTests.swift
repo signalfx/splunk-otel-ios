@@ -65,7 +65,7 @@ final class SessionLimitsBackgroundRunTests: XCTestCase {
             1,
             """
             Compatibility mode, 115 minutes running in the background: \(rotations.count) rotations and \
-            \(session.sessionsModel.sessions.count) sessions, one every 15 minutes, because each rotation \
+            \(session.sessionHistory.count) sessions, one every 15 minutes, because each rotation \
             gives the new session its own background deadline. Earlier versions rotate once (2 sessions).
             """
         )
@@ -78,20 +78,20 @@ extension SessionLimitsBackgroundRunTests {
     // MARK: - Test support
 
     private func makeSession(
-        storage: KeyValueStorage,
+        storage: UserDefaultsStorage,
         clock: DefaultSessionTests.TestClock,
         activity: ApplicationActivity,
         allowBackgroundSessionCreation: Bool = false,
         notificationCenter: NotificationCenter = NotificationCenter(),
         scheduler: ManualDeadlineScheduler? = nil
     ) -> DefaultSession {
-        let ids = DefaultSessionTests.TestIdGenerator()
+        let ids = TestIdGenerator()
 
         return DefaultSession(
             sessionsModel: SessionsModel(storage: storage),
             allowBackgroundSessionCreation: allowBackgroundSessionCreation,
             clock: { clock.now },
-            idGenerator: ids.make,
+            idGenerator: { ids.make() },
             notificationCenter: notificationCenter,
             applicationActivity: { activity },
             scheduleDeadline: { deadline, call in

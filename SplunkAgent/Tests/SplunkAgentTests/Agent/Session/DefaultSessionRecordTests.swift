@@ -54,7 +54,7 @@ extension DefaultSessionTests {
         fixture.session.endSession()
         let end = fixture.clock.now
 
-        let reloaded = SessionsModel(storage: fixture.model.storage)
+        let reloaded = SessionsModel(storage: fixture.historyStorage)
         let stored = try XCTUnwrap(reloaded.sessions.first)
 
         XCTAssertEqual(reloaded.sessions.map(\.id), ["session-1"])
@@ -81,7 +81,7 @@ extension DefaultSessionTests {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: #function)
         let model = SessionsModel(storage: storage)
         let start = Date().addingTimeInterval(-60)
-        model.sessions = [SessionItem(id: "old-session", start: start)]
+        model.append(SessionItem(id: "old-session", start: start))
         model.sync()
 
         let session = DefaultSession(

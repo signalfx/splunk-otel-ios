@@ -111,7 +111,7 @@ extension DefaultSessionTests {
         center.post(name: UIApplication.willTerminateNotification, object: nil)
 
         let end = fixture.clock.now
-        let reloaded = SessionsModel(storage: fixture.model.storage)
+        let reloaded = SessionsModel(storage: fixture.historyStorage)
         XCTAssertEqual(reloaded.sessions.first?.closed, true)
         XCTAssertEqual(reloaded.sessions.first?.end, end)
         let nextLaunch = DefaultSession(

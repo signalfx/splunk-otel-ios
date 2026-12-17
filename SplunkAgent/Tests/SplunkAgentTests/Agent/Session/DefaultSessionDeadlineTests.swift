@@ -209,7 +209,7 @@ extension DefaultSessionTests {
                 let offMainSession = DefaultSession(
                     sessionsModel: SessionsModel(storage: storage),
                     allowBackgroundSessionCreation: true,
-                    idGenerator: TestIdGenerator().make,
+                    idGenerator: { [ids = TestIdGenerator()] in ids.make() },
                     notificationCenter: center,
                     applicationActivity: { .unknown }
                 )
