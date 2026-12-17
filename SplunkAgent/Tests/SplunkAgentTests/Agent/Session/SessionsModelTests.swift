@@ -188,25 +188,40 @@ final class SessionsModelTests: XCTestCase {
         func testUnreadableStorageHoldsWritesUntilProtectedDataIsAvailable() throws {
             let earlier = Self.wholeSecondSession(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", startingAgo: 60, closed: nil)
             let current = Self.wholeSecondSession(id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", startingAgo: 0, closed: nil)
-            let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(named: "heldWritesTest", storing: [earlier])
-            let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
-            let notificationCenter = NotificationCenter()
+            let cutoff = current.start - 30
 
-            let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) {
-                unreadableStorage.isReadable ? .available : .unavailable
+            for unlockBeforeStartup in [false, true] {
+                let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(
+                    named: "heldWritesTest-\(unlockBeforeStartup)",
+                    storing: [earlier]
+                )
+                let unreadableStorage = UnreadableKeyValueStorage(wrapping: storage)
+                let notificationCenter = NotificationCenter()
+                let sessionModel = SessionsModel(storage: unreadableStorage, notificationCenter: notificationCenter) {
+                    unreadableStorage.isReadable ? .available : .unavailable
+                }
+
+                if !unlockBeforeStartup {
+                    sessionModel.prepareForSessionStartup(at: cutoff)
+                    sessionModel.append(current)
+                    sessionModel.sync()
+                }
+
+                XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [earlier])
+
+                unreadableStorage.isReadable = true
+                notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+
+                if unlockBeforeStartup {
+                    sessionModel.prepareForSessionStartup(at: cutoff)
+                    sessionModel.append(current)
+                    sessionModel.sync()
+                }
+
+                let closedEarlier = SessionItem(id: earlier.id, start: earlier.start, closed: true, end: cutoff)
+                XCTAssertEqual(sessionModel.sessions, [closedEarlier, current])
+                XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [closedEarlier, current])
             }
-            sessionModel.append(current)
-            sessionModel.sync()
-
-            XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [earlier])
-
-            unreadableStorage.isReadable = true
-            notificationCenter.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
-
-            var closedEarlier = earlier
-            closedEarlier.closed = true
-            XCTAssertEqual(sessionModel.sessions, [closedEarlier, current])
-            XCTAssertEqual(try storage.read(forKey: storageKey) as [SessionItem]?, [closedEarlier, current])
         }
 
         /// An availability notification while protected data is still unavailable reads and writes nothing.

@@ -335,20 +335,12 @@ extension DefaultEventManager {
 
     /// The session that covers a Session Replay chunk's start, at the chunk's millisecond precision.
     ///
-    /// The module gives a chunk's start in whole milliseconds, cut down from the real start, so the real start
-    /// can be anywhere in that millisecond. A session covers the chunk when it covers part of that millisecond:
-    /// the newest session that started by the end of the millisecond and is still open then, or else the
-    /// session that is open at its beginning and whose window ends inside it. Other callers of the lookup keep
-    /// full precision. Nothing here converts to an integer, so no start value can trap.
-    ///
-    /// - Parameter startUnixMs: The chunk's start, in whole milliseconds since 1970.
-    ///
-    /// - Returns: The covering session's identifier, or `nil` when no session covers the millisecond.
+    /// The module truncates the start to whole milliseconds, so the actual start can be anywhere
+    /// before the next millisecond. Other callers of session history keep full timestamp precision.
     private func sessionId(forReplayChunkStartingAt startUnixMs: Int) -> String? {
         let millisecondStart = Date(timeIntervalSince1970: Double(startUnixMs) / 1_000)
-        let millisecondEnd = Date(timeIntervalSince1970: (Double(startUnixMs) + 1) / 1_000)
-
-        return agent.session.sessionId(for: millisecondEnd) ?? agent.session.sessionId(for: millisecondStart)
+        let nextMillisecond = Date(timeIntervalSince1970: (Double(startUnixMs) + 1) / 1_000)
+        return agent.currentSession.sessionId(overlapping: millisecondStart ..< nextMillisecond)
     }
 
     func prepareSessionReplayIndex(sessionId: String, timestamp: Date) async -> Int? {

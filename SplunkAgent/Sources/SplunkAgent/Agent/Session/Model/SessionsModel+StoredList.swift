@@ -52,14 +52,26 @@ extension SessionsModel {
         }
     }
 
+    /// Closes the newest open record in persisted order and returns its ID.
+    @discardableResult
+    static func closePreviousSession(in sessions: inout [SessionItem], at timestamp: Date) -> String? {
+        guard let index = sessions.lastIndex(where: { !($0.closed ?? false) }) else {
+            return nil
+        }
+
+        sessions[index].close(at: timestamp)
+
+        return sessions[index].id
+    }
+
     /// The stored records, then this run's records that the stored list does not have.
     ///
-    /// This run could not close the newest stored record at its start, so the merge closes it if it is open.
-    static func merge(stored: [SessionItem], current: [SessionItem]) -> [SessionItem] {
+    /// If history was recovered before session startup, that startup will close the open record.
+    static func merge(stored: [SessionItem], current: [SessionItem], startupCutoff: Date?) -> [SessionItem] {
         var merged = stored
 
-        if let lastIndex = merged.indices.last, !(merged[lastIndex].closed ?? false) {
-            merged[lastIndex].closed = true
+        if let startupCutoff {
+            closePreviousSession(in: &merged, at: startupCutoff)
         }
 
         let storedIds = Set(stored.map(\.id))

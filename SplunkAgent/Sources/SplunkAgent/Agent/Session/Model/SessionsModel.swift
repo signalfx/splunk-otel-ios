@@ -15,9 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-internal import CiscoLogger
 import Foundation
-internal import SplunkCommon
 
 #if os(iOS) || os(tvOS) || os(visionOS)
     import UIKit
@@ -45,13 +43,15 @@ class SessionsModel {
 
     var storage: KeyValueStorage
     let storageKey: String
-    private let logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "Agent")
 
     /// Guards the session list, the held-write state and the write state.
     private let lock = NSLock()
 
     /// The session list, read and written only under ``lock``.
     private var storedSessions: [SessionItem]
+
+    /// This run's startup time, also used if the prior sessions become readable later.
+    private var startupCutoff: Date?
 
     /// Whether writes wait until the stored list can be read, after the initializer read nothing.
     private var isHoldingWrites = false
@@ -89,6 +89,11 @@ class SessionsModel {
     /// unlock after a restart. Then ``sessions`` holds no earlier sessions at launch, even if earlier sessions
     /// existed; they are merged in later, if the list can be read later in this run.
     let didReadStoredSessions: Bool
+
+    /// The error that made reading the stored sessions fail, or `nil`.
+    ///
+    /// The agent logs it once after activation, when its log processor exists; ``takeReadFailure()`` clears it.
+    private(set) var readFailure: Error?
 
 
     // MARK: - Initialization
@@ -128,10 +133,7 @@ class SessionsModel {
             // The stored value is there but never decodes, so the next save replaces it
             storedSessions = []
             didReadStoredSessions = false
-
-            logger.log(level: .error) {
-                "Could not decode stored sessions, so session history starts empty: \(error)"
-            }
+            readFailure = error
         }
     }
 
@@ -146,6 +148,16 @@ class SessionsModel {
 extension SessionsModel {
 
     // MARK: - Session list changes
+
+    /// Closes prior history before this run adds any sessions, or retains the cutoff for the later merge.
+    @discardableResult
+    func prepareForSessionStartup(at timestamp: Date) -> String? {
+        lock.withLock {
+            startupCutoff = timestamp
+
+            return Self.closePreviousSession(in: &storedSessions, at: timestamp)
+        }
+    }
 
     /// Adds a session at the end of the list.
     func append(_ session: SessionItem) {
@@ -192,6 +204,13 @@ extension SessionsModel {
         lock.withLock {
             purgeLocked()
         }
+    }
+
+    /// Returns ``readFailure`` and clears it, so the error is reported only once.
+    func takeReadFailure() -> Error? {
+        defer { readFailure = nil }
+
+        return readFailure
     }
 }
 
@@ -267,7 +286,7 @@ extension SessionsModel {
             }
 
             if case let .read(stored) = Self.read(from: storage, forKey: storageKey) {
-                storedSessions = Self.merge(stored: stored, current: storedSessions)
+                storedSessions = Self.merge(stored: stored, current: storedSessions, startupCutoff: startupCutoff)
                 purgeLocked()
                 hasHeldWrite = true
             }

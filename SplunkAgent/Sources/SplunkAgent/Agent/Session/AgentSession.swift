@@ -32,6 +32,9 @@ protocol AgentSession: ActivityTracker {
     /// Session identifier history.
     func sessionId(for timestamp: Date) -> String?
 
+    /// Session history at the precision supplied by Session Replay.
+    func sessionId(overlapping bucket: Range<Date>) -> String?
+
     /// The timestamp when the current session was created.
     var currentSessionStart: Date { get }
 
@@ -76,6 +79,18 @@ protocol AgentSession: ActivityTracker {
 
 
 extension AgentSession {
+
+    // MARK: - Session history
+
+    func sessionId(overlapping bucket: Range<Date>) -> String? {
+        guard !bucket.isEmpty else {
+            return nil
+        }
+
+        let lastInstant = Date(timeIntervalSinceReferenceDate: bucket.upperBound.timeIntervalSinceReferenceDate.nextDown)
+        return sessionId(for: lastInstant) ?? sessionId(for: bucket.lowerBound)
+    }
+
 
     // MARK: - Session change notifications
 
