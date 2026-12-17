@@ -33,7 +33,6 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
     enum Kind: Equatable {
         case start
         case stop
-        case newDataChunk
     }
 
     struct Call {
@@ -56,7 +55,7 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
     private var callsInProgress = 0
     private var storedOverlaps = 0
     private var storedIsRecording = false
-    private var actions: [Kind: () -> Void] = [:]
+    private var actions: [Kind: @Sendable () -> Void] = [:]
 
 
     // MARK: - Recorded state
@@ -92,7 +91,7 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
 
     /// Runs `action` once, inside the next call of this kind, after the call changes the
     /// recording state.
-    func onNextCall(_ kind: Kind, run action: @escaping () -> Void) {
+    func onNextCall(_ kind: Kind, run action: @escaping @Sendable () -> Void) {
         lock.withLock {
             actions[kind] = action
         }
@@ -101,16 +100,23 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
 
     // MARK: - SessionReplayRecordingControl
 
-    func startRecording() {
-        record(.start)
-    }
+    func perform(_ call: SessionReplayRecording.ModuleCall) -> Bool {
+        switch call {
+        case .start:
+            record(.start)
 
-    func stopRecording() {
-        record(.stop)
-    }
+        case .stop:
+            record(.stop)
 
-    func startNextDataChunk() {
-        record(.newDataChunk)
+        case .stopIfRecording:
+            guard isRecording else {
+                return false
+            }
+
+            record(.stop)
+        }
+
+        return true
     }
 
 
@@ -136,9 +142,6 @@ final class RecordingControlSpy: SessionReplayRecordingControl, @unchecked Senda
 
             case .stop:
                 storedIsRecording = false
-
-            case .newDataChunk:
-                break
             }
 
             return actions.removeValue(forKey: kind)

@@ -18,9 +18,15 @@ limitations under the License.
 #if canImport(SplunkCrashReports)
 
     import Foundation
+    internal import SplunkCommon
     @_spi(SplunkInternal) internal import SplunkCrashReports
 
     extension SplunkRum {
+
+        /// Gives crash reporting its session provider before the native handler is enabled.
+        static func prepareCrashReportsForInstallation(_ module: any Module, sharedState: any AgentSharedState) {
+            (module as? SplunkCrashReports.CrashReports)?.sharedState = sharedState
+        }
 
         /// Refreshes the session ID cached for a future crash report on every session transition.
         ///

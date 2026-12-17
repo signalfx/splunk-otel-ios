@@ -23,12 +23,14 @@ final class CrashReportDeviceStatsTests: XCTestCase {
 
     // MARK: - Battery Level Tests
 
+    @MainActor
     func testDeviceStatsBatteryLevelReturnsNonEmptyString() {
         let batteryLevel = CrashReportDeviceStats.batteryLevel
 
         XCTAssertFalse(batteryLevel.isEmpty)
     }
 
+    @MainActor
     func testDeviceStatsBatteryLevelHasValidFormat() {
         let batteryLevel = CrashReportDeviceStats.batteryLevel
 
@@ -88,6 +90,7 @@ final class CrashReportDeviceStatsTests: XCTestCase {
 
     // MARK: - Multiple Calls Tests
 
+    @MainActor
     func testDeviceStatsMultipleCallsToSamePropertyReturnConsistentFormat() {
         let batteryLevel1 = CrashReportDeviceStats.batteryLevel
         let batteryLevel2 = CrashReportDeviceStats.batteryLevel
@@ -99,6 +102,7 @@ final class CrashReportDeviceStatsTests: XCTestCase {
         XCTAssertEqual(format1, format2)
     }
 
+    @MainActor
     func testDeviceStatsAllPropertiesAccessible() {
         // Verify all properties can be accessed without crashing
         _ = CrashReportDeviceStats.batteryLevel

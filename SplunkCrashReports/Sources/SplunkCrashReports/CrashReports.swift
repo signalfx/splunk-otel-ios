@@ -219,6 +219,9 @@ public class CrashReports {
             return false
         }
 
+        let buildId = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        seedCustomDataBeforeEnable(buildId: buildId)
+
         do {
             if let enableCrashHandler {
                 try enableCrashHandler()
@@ -234,7 +237,7 @@ public class CrashReports {
             return false
         }
 
-        customDataCache.setBuildId(Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+        customDataCache.setBuildId(buildId)
         isCrashReportingEnabled = true
         DispatchQueue.main.async { [weak customDataCache, deviceDataQueue] in
             customDataCache?.collectDeviceStats(on: deviceDataQueue)
@@ -246,6 +249,26 @@ public class CrashReports {
 
     // MARK: - Private methods
 
+
+    /// Stages metadata that the native reporter copies before registering its fatal handlers.
+    private func seedCustomDataBeforeEnable(buildId: String?) {
+        var fields: [String: String] = [:]
+        fields[CrashReportCustomDataKeys.buildId.rawValue] = buildId
+        fields[CrashReportCustomDataKeys.sessionId.rawValue] = reporter.sessionId
+
+        guard !fields.isEmpty else {
+            return
+        }
+
+        do {
+            try reporter.publish(fields)
+        }
+        catch {
+            logger.log(level: .warn) {
+                "Failed to cache initial metadata for crash reports."
+            }
+        }
+    }
 
     /// Returns true if debugger is attached.
     private func isDebuggerAttached() -> Bool {

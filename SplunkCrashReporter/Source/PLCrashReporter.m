@@ -441,6 +441,9 @@ static void uncaught_exception_handler (NSException *exception) {
 
     /** YES if the crash reporter has been enabled */
     BOOL _enabled;
+
+    /** The normal setter and enable publication access this under @synchronized(self). */
+    __strong NSData *_customData;
     
 #if PLCRASH_FEATURE_MACH_EXCEPTIONS
     /** The backing Mach exception server, if any. Nil if the reporter has not been enabled, or if
@@ -657,9 +660,10 @@ static PLCrashReporter *sharedReporter = nil;
     assert(_applicationVersion != nil);
     plcrash_log_writer_init(&signal_handler_context.writer, _applicationIdentifier, _applicationVersion, _applicationMarketingVersion, [self mapToAsyncSymbolicationStrategy: _config.symbolicationStrategy], false);
 
-    /* Set custom data, if already set before enabling */
-    if (self.customData != nil) {
-        plcrash_log_writer_set_custom_data(&signal_handler_context.writer, self.customData);
+    /* Seed the fatal writer before any handler can run. Setters still update the instance only. */
+    NSData *initialCustomData = self.customData;
+    if (initialCustomData != nil) {
+        plcrash_log_writer_set_custom_data(&signal_handler_context.writer, initialCustomData);
     }
 
     /* Enable the signal handler */
@@ -716,8 +720,13 @@ static PLCrashReporter *sharedReporter = nil;
       NSSetUncaughtExceptionHandler(&uncaught_exception_handler);
     }
   
-    /* Success */
-    _enabled = YES;
+    @synchronized (self) {
+        /* Publish any update made during setup before enabling subsequent setters. */
+        if (_customData != initialCustomData) {
+            plcrash_log_writer_set_custom_data(&signal_handler_context.writer, _customData);
+        }
+        _enabled = YES;
+    }
     return YES;
 }
 
@@ -940,8 +949,18 @@ cleanup:
  * @param customData A string with the custom data to save.
  */
 - (void) setCustomData: (NSData *) customData {
-    _customData = customData;
-    plcrash_log_writer_set_custom_data(&signal_handler_context.writer, customData);
+    @synchronized (self) {
+        _customData = customData;
+        if (_enabled) {
+            plcrash_log_writer_set_custom_data(&signal_handler_context.writer, customData);
+        }
+    }
+}
+
+- (NSData *) customData {
+    @synchronized (self) {
+        return _customData;
+    }
 }
 
 - (NSString *) crashReportPath {

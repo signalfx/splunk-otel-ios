@@ -129,12 +129,11 @@ extension SplunkRum {
             sessionReplayModule.sensitivity.set(WKWebView.self, nil)
         #endif
 
+        let hasCurrentSession = (currentSession as? DefaultSession)?.replaySessionAvailability
         sessionReplayProxy = SessionReplay(
             for: sessionReplayModule,
             samplingRate: effectiveSamplingRate,
-            hasCurrentSession: { [weak self] in
-                self?.currentSession.currentSessionId != nil
-            }
+            hasCurrentSession: hasCurrentSession ?? { false }
         )
     }
 
@@ -240,10 +239,6 @@ extension SplunkRum {
         #if canImport(SplunkCrashReports)
             let crashReportsModule = modulesManager?.module(ofType: SplunkCrashReports.CrashReports.self)
 
-            // Assign an object providing the current state of the agent instance.
-            // We need to do this because we need to read `appState` from the agent in the instance of a crash.
-            crashReportsModule?.sharedState = sharedState
-
             if let eventManager = eventManager as? DefaultEventManager {
                 let crashReportPersistenceTimeout: TimeInterval = 2
 
@@ -267,8 +262,8 @@ extension SplunkRum {
             if let crashReportsModule {
                 crashReportsSessionObserver = Self.observeSessionTransitions(for: crashReportsModule)
 
-                // Store the session created during activation now. The held transition is posted
-                // only after installation finishes, and later still after an off-main installation.
+                // Catch up with the current session and retry publication if the startup snapshot failed.
+                // The held transition is posted only after installation finishes.
                 crashReportsModule.refreshCachedSessionId()
             }
         #endif

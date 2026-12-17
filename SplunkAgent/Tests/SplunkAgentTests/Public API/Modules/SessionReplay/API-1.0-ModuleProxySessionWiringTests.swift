@@ -42,16 +42,41 @@ final class SessionReplayProxyWiringTests: XCTestCase {
         agent.customizeModules()
 
         let proxy = try XCTUnwrap(agent.sessionReplayProxy as? SplunkAgent.SessionReplay)
-        XCTAssertNotNil(session.currentSessionId)
-        XCTAssertTrue(proxy.hasCurrentSession())
+        let firstSessionId = try XCTUnwrap(session.currentSessionId)
+        XCTAssertTrue(proxy.recording.hasSession)
 
-        session.endSession()
+        let postedEnd = LockedValue(false)
+        let ended = expectation(description: "Posted the session end")
+        let observer = NotificationCenter.default.addObserver(
+            forName: DefaultSession.sessionTransitionNotification,
+            object: nil,
+            queue: nil
+        ) { notification in
+            guard case let .ended(sessionId) = notification.object as? SessionTransition, sessionId == firstSessionId else {
+                return
+            }
+
+            postedEnd.value = true
+            ended.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Keep main from delivering the notification while the worker completes the transition.
+        let endWork = DispatchWorkItem { session.endSession() }
+        DispatchQueue.global().async(execute: endWork)
+        guard endWork.wait(timeout: .now() + 5) == .success else {
+            XCTFail("The session end did not finish.")
+            return
+        }
+
+        XCTAssertFalse(postedEnd.value)
         XCTAssertNil(session.currentSessionId)
-        XCTAssertFalse(proxy.hasCurrentSession(), "The proxy reports a session after the agent's session ended.")
+        XCTAssertFalse(proxy.recording.hasSession, "The proxy must see the end before its notification.")
+        wait(for: [ended], timeout: 5)
 
         session.createSessionForActivationIfNeeded()
         XCTAssertNotNil(session.currentSessionId)
-        XCTAssertTrue(proxy.hasCurrentSession())
+        XCTAssertTrue(proxy.recording.hasSession)
     }
 }
 

@@ -22,9 +22,10 @@ import XCTest
 
 @testable import SplunkAgent
 
-/// The Session Replay proxy follows the agent's session transitions: it starts the module only with a session,
-/// stops it at a session end, cuts the data chunk at a rotation, and restarts a requested recording at the
-/// creation after a session end.
+/// Follows the creation and end of agent sessions.
+///
+/// The proxy holds a start request until a session exists, stops the module at a session end, and restarts
+/// a requested recording at the next session creation. The module controls its own chunk boundaries.
 final class SessionReplayProxySessionTransitionTests: XCTestCase {
 
     // MARK: - Tests
@@ -34,40 +35,39 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
         // and the stop at a session end is made only while the module records.
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        var hasSession = false
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession }
+        let hasSession = LockedValue(false)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
 
         _ = proxy.start()
-        XCTAssertEqual(proxy.startOperationsCount, 0)
+        XCTAssertEqual(proxy.recording.snapshot.starts, 0)
 
-        hasSession = true
+        hasSession.value = true
         NotificationCenter.default.post(
             name: DefaultSession.sessionTransitionNotification,
             object: SessionTransition.created("first")
         )
-        XCTAssertEqual(proxy.startOperationsCount, 1)
+        XCTAssertEqual(proxy.recording.snapshot.starts, 1)
 
         NotificationCenter.default.post(
             name: DefaultSession.sessionTransitionNotification,
             object: SessionTransition.rotated(previous: "first", current: "rotated")
         )
-        XCTAssertEqual(proxy.cutOperationsCount, 1)
-        XCTAssertEqual(proxy.startOperationsCount, 1)
-        XCTAssertEqual(proxy.stopOperationsCount, 0)
+        Self.post(.rotated(previous: nil, current: "unlinked"))
+        XCTAssertEqual(module.kinds, [.start], "Rotation changed recording.")
 
-        hasSession = false
+        hasSession.value = false
         NotificationCenter.default.post(
             name: DefaultSession.sessionTransitionNotification,
-            object: SessionTransition.ended("rotated")
+            object: SessionTransition.ended("unlinked")
         )
-        XCTAssertEqual(proxy.stopOperationsCount, 1)
+        XCTAssertEqual(proxy.recording.snapshot.stops, 1)
 
-        hasSession = true
+        hasSession.value = true
         NotificationCenter.default.post(
             name: DefaultSession.sessionTransitionNotification,
             object: SessionTransition.created("second")
         )
-        XCTAssertEqual(proxy.startOperationsCount, 2)
+        XCTAssertEqual(proxy.recording.snapshot.starts, 2)
 
         _ = proxy.stop()
         NotificationCenter.default.post(
@@ -78,32 +78,31 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
             name: DefaultSession.sessionTransitionNotification,
             object: SessionTransition.created("third")
         )
-        XCTAssertEqual(proxy.startOperationsCount, 2)
+        XCTAssertEqual(proxy.recording.snapshot.starts, 2)
     }
 
     /// The creation after a session end stops the recording the module resumed without a session,
-    /// then starts the requested recording, instead of cutting the chunk.
+    /// then starts the requested recording.
     ///
     /// After a session ends in the background, the module resumes by itself when the app returns to
     /// the foreground, before the next session exists.
     func testCreationAfterSessionEndRestartsResumedRecording() {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        var hasSession = true
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession }
+        let hasSession = LockedValue(true)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
         _ = proxy.start()
 
-        hasSession = false
+        hasSession.value = false
         Self.post(.ended("first"))
         module.resumeRecordingByItself()
 
-        hasSession = true
+        hasSession.value = true
         Self.post(.created("second"))
 
         XCTAssertEqual(module.kinds, [.start, .stop, .stop, .start], "The resumed recording was not stopped before the start.")
-        XCTAssertEqual(proxy.cutOperationsCount, 0, "The held start cut the chunk.")
-        XCTAssertEqual(proxy.startOperationsCount, 2)
-        XCTAssertEqual(proxy.stopOperationsCount, 2)
+        XCTAssertEqual(proxy.recording.snapshot.starts, 2)
+        XCTAssertEqual(proxy.recording.snapshot.stops, 2)
         XCTAssertTrue(module.isRecording)
 
         _ = proxy.stop()
@@ -113,14 +112,14 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
     func testCreationAfterSessionEndStartsWhenModuleDidNotResume() {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        var hasSession = true
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession }
+        let hasSession = LockedValue(true)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
         _ = proxy.start()
 
-        hasSession = false
+        hasSession.value = false
         Self.post(.ended("first"))
 
-        hasSession = true
+        hasSession.value = true
         Self.post(.created("second"))
 
         XCTAssertEqual(module.kinds, [.start, .stop, .start], "The held start stopped a module that did not record.")
@@ -134,29 +133,29 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
     func testCreationAfterSessionEndStopsResumedRecordingNotRequested() {
         let module = RecordingControlSpy()
         defer { withExtendedLifetime(module) {} }
-        var hasSession = true
-        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession }
+        let hasSession = LockedValue(true)
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
         _ = proxy.start()
 
-        hasSession = false
+        hasSession.value = false
         Self.post(.ended("first"))
         _ = proxy.stop()
         module.resumeRecordingByItself()
 
-        hasSession = true
+        hasSession.value = true
         Self.post(.created("second"))
 
         XCTAssertEqual(module.kinds, [.start, .stop, .stop, .stop], "The creation did not stop the resumed recording.")
         XCTAssertFalse(module.isRecording, "The module records although the app asked to stop.")
-        XCTAssertFalse(proxy.isStartHeld)
+        XCTAssertFalse(proxy.recording.snapshot.isStartHeld)
 
         Self.post(.created("second"))
         XCTAssertEqual(module.kinds.count, 4, "A repeated creation called the module again.")
     }
 
-    /// A creation with no session end before it leaves the running chunk as it is.
-    func testCreationWithoutAnEarlierEndDoesNotCut() {
-        let proxy = SessionReplayTestBuilder.buildDefault { true }
+    func testCreationWithoutAnEarlierEndLeavesRecordingRunning() {
+        let module = RecordingControlSpy()
+        let proxy = SessionReplayTestBuilder.buildDefault(recordingControl: module) { true }
         _ = proxy.start()
 
         NotificationCenter.default.post(
@@ -164,8 +163,8 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
             object: SessionTransition.created("first")
         )
 
-        XCTAssertEqual(proxy.cutOperationsCount, 0, "A chunk that started in this session was cut.")
-        XCTAssertEqual(proxy.startOperationsCount, 1, "The creation of the session start() found started the module again.")
+        XCTAssertEqual(module.kinds, [.start], "Creation changed the recording that start() already began.")
+        XCTAssertTrue(module.isRecording)
 
         _ = proxy.stop()
     }
@@ -188,9 +187,49 @@ final class SessionReplayProxySessionTransitionTests: XCTestCase {
 
         XCTAssertEqual(module.kinds, [.start, .stop], "The session end did not stop the module.")
         XCTAssertEqual(module.calls.map(\.isMainThread), [false, true], "The session end did not stop the module on the main thread.")
-        XCTAssertTrue(proxy.isStartHeld, "The next session creation does not restart the requested recording.")
+        XCTAssertTrue(proxy.recording.snapshot.isStartHeld, "The next session creation does not restart the requested recording.")
 
         _ = proxy.stop()
+    }
+
+
+    func testProxyTeardownDuringTransitionRemovesObservers() {
+        let module = RecordingControlSpy()
+        let hasSession = LockedValue(false)
+        var proxy: SplunkAgent.SessionReplay? = SessionReplayTestBuilder.buildDefault(recordingControl: module) { hasSession.value }
+        weak var releasedProxy = proxy
+        _ = proxy?.start()
+        hasSession.value = true
+
+        let entered = DispatchSemaphore(value: 0)
+        let finish = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        module.onNextCall(.start) {
+            entered.signal()
+            _ = finish.wait(timeout: .now() + 5)
+        }
+        DispatchQueue.global()
+            .async {
+                Self.post(.created("first"))
+                completed.signal()
+            }
+
+        guard entered.wait(timeout: .now() + 5) == .success else {
+            finish.signal()
+            XCTFail("The transition did not reach the recording controller.")
+            return
+        }
+
+        proxy = nil
+        XCTAssertNil(releasedProxy)
+        hasSession.value = false
+
+        // A remaining observer would queue a stop behind the in-flight start.
+        Self.post(.ended("first"))
+
+        finish.signal()
+        XCTAssertEqual(completed.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(module.kinds, [.start])
     }
 
 
