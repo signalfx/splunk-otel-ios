@@ -65,6 +65,29 @@ final class SessionlessActivityTests: XCTestCase {
         try assertLastActivity(firstStart + 10, of: fixture.session, agent: agent)
     }
 
+    func testActivityOnlyUpdatesTheExpectedSession() throws {
+        let fixture = Fixture(activity: .active)
+        let agent = try AgentTestBuilder.build(
+            with: ConfigurationTestBuilder.buildDefault(),
+            session: fixture.session
+        )
+        let previousId = try XCTUnwrap(fixture.session.currentSessionId)
+
+        fixture.clock.advance(by: 10)
+        fixture.session.rotateSession()
+        let currentId = try XCTUnwrap(fixture.session.currentSessionId)
+        XCTAssertNotEqual(currentId, previousId)
+        let currentStart = try XCTUnwrap(fixture.session.currentSessionStart)
+
+        // Choose an event later than the new session's start so a stale update would be visible.
+        let activityTime = currentStart + 30
+        fixture.session.trackActivity(at: activityTime, sessionId: previousId)
+        try assertLastActivity(currentStart, of: fixture.session, agent: agent)
+
+        fixture.session.trackActivity(at: activityTime, sessionId: currentId)
+        try assertLastActivity(activityTime, of: fixture.session, agent: agent)
+    }
+
 
     // MARK: - After a background expiry
 
