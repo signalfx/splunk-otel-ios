@@ -198,6 +198,7 @@ extension DefaultSessionTests {
 
             return true
         }
+        let recorder = SessionResetRecorder(notificationCenter: center)
 
         let created = expectation(description: "session created off the main thread")
         let releaseSession = DispatchSemaphore(value: 0)
@@ -221,5 +222,10 @@ extension DefaultSessionTests {
             }
 
         wait(for: [created, willResetOnMain, rotated], timeout: 5)
+
+        // The rotated session has its own deadline, so a slow run can post a third did-reset.
+        let entries = recorder.didResets()
+        XCTAssertEqual(entries.prefix(2).map(\.sessionId), ["session-1", "session-2"])
+        XCTAssertTrue(entries.allSatisfy(\.isMainThread), "A did-reset was posted off the main thread.")
     }
 }

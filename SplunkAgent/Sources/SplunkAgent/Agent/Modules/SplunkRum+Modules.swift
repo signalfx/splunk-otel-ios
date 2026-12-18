@@ -30,7 +30,7 @@ internal import SplunkSlowFrameDetector
 internal import SplunkWebView
 
 #if canImport(SplunkCrashReports)
-    internal import SplunkCrashReports
+    @_spi(SplunkInternal) internal import SplunkCrashReports
 #endif
 
 #if canImport(WebKit)
@@ -129,7 +129,12 @@ extension SplunkRum {
             sessionReplayModule.sensitivity.set(WKWebView.self, nil)
         #endif
 
-        sessionReplayProxy = SessionReplay(for: sessionReplayModule, samplingRate: effectiveSamplingRate)
+        let hasCurrentSession = (currentSession as? DefaultSession)?.replaySessionAvailability
+        sessionReplayProxy = SessionReplay(
+            for: sessionReplayModule,
+            samplingRate: effectiveSamplingRate,
+            hasCurrentSession: hasCurrentSession ?? { false }
+        )
     }
 
     private func resolvedSamplingRate(from config: SessionReplayConfiguration) -> Double {
@@ -234,10 +239,6 @@ extension SplunkRum {
         #if canImport(SplunkCrashReports)
             let crashReportsModule = modulesManager?.module(ofType: SplunkCrashReports.CrashReports.self)
 
-            // Assign an object providing the current state of the agent instance.
-            // We need to do this because we need to read `appState` from the agent in the instance of a crash.
-            crashReportsModule?.sharedState = sharedState
-
             if let eventManager = eventManager as? DefaultEventManager {
                 let crashReportPersistenceTimeout: TimeInterval = 2
 
@@ -257,6 +258,9 @@ extension SplunkRum {
 
             // Check if a crash ended the previous run of the app
             crashReportsModule?.reportCrashIfPresent()
+
+            // Retry startup publication if native enable could not stage the initial snapshot.
+            crashReportsModule?.refreshCachedSessionId()
         #endif
     }
 

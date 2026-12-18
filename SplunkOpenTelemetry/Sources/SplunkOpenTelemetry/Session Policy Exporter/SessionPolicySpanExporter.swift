@@ -23,6 +23,11 @@ import SplunkCommon
 
 /// Drops spans whose `session.id` does not have the shape of an ID the agent generates.
 ///
+/// The attributes processor stamps the session ID when a span starts. A crash span carries the ID
+/// cached at the moment of the crash, and a span converted from a custom event or error carries the
+/// ID of its event. With no session the attribute is absent, or empty for a custom event or error;
+/// the shape check drops both.
+///
 /// The stage runs before the customer span interceptor, so the interceptor never sees a span that
 /// cannot be exported. `SpanInterceptorExporter` then drops any span whose ID the interceptor changed.
 ///

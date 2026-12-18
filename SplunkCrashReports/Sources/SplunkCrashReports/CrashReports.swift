@@ -33,7 +33,9 @@ public class CrashReports {
     // MARK: - Public
 
     /// An instance of the Agent shared state object, which is used to obtain agent's state, e.g. a session id.
-    public unowned var sharedState: AgentSharedState?
+    public unowned var sharedState: AgentSharedState? {
+        didSet { reporter.setSessionProvider(sharedState) }
+    }
 
     /// An array to hold images used in active crash threads.
     var allUsedImageNames: [String] = []
@@ -43,34 +45,54 @@ public class CrashReports {
     /// A reference to the Module's data publishing callback.
     var crashReportDataConsumer: ((CrashReportsMetadata, String) -> Void)?
 
-    /// Requests confirmation that the emitted crash span has reached durable storage.
+    /// Emits the crash span and reports whether the pending report can be deleted.
+    ///
+    /// It reports success once the span is stored, and also when the session policy drops the span,
+    /// as it does for a report with no session ID. Either way the pending report is then deleted.
     package var crashReportPersistenceHandler: CrashReportPersistenceHandler?
 
 
     // MARK: - Private
 
-    var crashReporter: SPLKPLCrashReporter?
+    let reporter: CrashReporterHandle
+    let customDataCache: CrashCustomDataCache
+
+    /// Whether ``initializeCrashReporter()`` enabled PLCrashReporter.
+    ///
+    /// Set once during installation, before the agent first refreshes the session ID. Tests set it
+    /// to check the custom data without enabling a crash reporter.
+    var isCrashReportingEnabled: Bool {
+        get { reporter.isEnabled }
+        set { reporter.isEnabled = newValue }
+    }
+
+    /// Test seams for ``initializeCrashReporter()``: a debugger can be attached to a test run, and only one
+    /// PLCrashReporter can be enabled in a process. `nil` uses the real check and the real enabling.
+    var debuggerCheck: (() -> Bool)?
+    var enableCrashHandler: (() throws -> Void)?
 
     let persistenceLock = NSLock()
     var isAwaitingPersistence = false
 
     var crashSpanName: String = CrashReportConstants.defaultSpanName
 
-    /// Storage of periodically sampled device data.
-    private var deviceDataDictionary: [String: String] = [:]
-    private var dataUpdateTimer: Timer?
+    private var dataUpdateTimer: (any DispatchSourceTimer)?
 
-    /// Serial queue for thread-safe access to deviceDataDictionary.
-    private let deviceDataQueue = DispatchQueue(label: "com.splunk.crashreports.devicedata", qos: .utility)
+    /// Serial queue that samples the device stats off the main thread.
+    let deviceDataQueue = DispatchQueue(label: "com.splunk.crashreports.devicedata", qos: .utility)
 
 
     // MARK: - Module methods
 
-    public required init() {}
+    public required init() {
+        let buildId = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        let reporter = CrashReporterHandle(buildId: buildId)
+        self.reporter = reporter
+        customDataCache = CrashCustomDataCache(reporter: reporter)
+    }
 
     deinit {
-        dataUpdateTimer?.invalidate()
-        dataUpdateTimer = nil
+        dataUpdateTimer?.cancel()
     }
 
 
@@ -95,29 +117,25 @@ public class CrashReports {
             symbolicationStrategy: [],
             basePath: crashDirectory.path
         )
-        guard let crashReporterInstance = SPLKPLCrashReporter(configuration: signalConfig) else {
+        guard let signalConfig, reporter.configure(signalConfig) else {
             logger.log(level: .error) {
                 "PLCrashReporter failed to initialize."
             }
             return
         }
-
-        crashReporter = crashReporterInstance
     }
 
     /// Check whether a crash ended the previous run of the app.
     public func reportCrashIfPresent() {
 
-        guard crashReporter != nil else {
+        guard reporter.isConfigured else {
             logger.log(level: .warn) {
                 "Could not report, crash reporter: Not Installed."
             }
             return
         }
 
-        let didCrash = crashReporter?.hasPendingCrashReport()
-
-        guard didCrash ?? false else {
+        guard reporter.hasPendingReport() else {
             logger.log(level: .info) {
                 "No Crash Report found."
             }
@@ -130,7 +148,7 @@ public class CrashReports {
 
         do {
             allUsedImageNames.removeAll()
-            let data = try crashReporter?.loadPendingCrashReportDataAndReturnError()
+            let data = try reporter.loadPendingReport()
 
             // Retrieving crash reporter data.
             let report = try SPLKPLCrashReport(data: data)
@@ -172,7 +190,11 @@ public class CrashReports {
     /// Starts up crash reporter if enable is true and no debugger attached.
     public func initializeCrashReporter() -> Bool {
 
-        guard crashReporter != nil else {
+        guard !reporter.isEnabled else {
+            return false
+        }
+
+        guard reporter.isConfigured else {
             logger.log(level: .warn) {
                 "Could not enable crash reporter: Not Installed"
             }
@@ -186,15 +208,31 @@ public class CrashReports {
             return false
         }
 
-        guard !isDebuggerAttached() else {
+        let debuggerAttached: Bool
+        if let debuggerCheck {
+            debuggerAttached = debuggerCheck()
+        }
+        else {
+            debuggerAttached = isDebuggerAttached()
+        }
+
+        guard !debuggerAttached else {
             logger.log(level: .warn) {
                 "Could not enable crash reporter: Debugger Attached."
             }
             return false
         }
 
+        seedCustomDataBeforeEnable()
+
         do {
-            try crashReporter?.enableAndReturnError()
+            if let enableCrashHandler {
+                try enableCrashHandler()
+                isCrashReportingEnabled = true
+            }
+            else if try !reporter.enable() {
+                return false
+            }
         }
         catch {
             logger.log(level: .error) {
@@ -203,14 +241,8 @@ public class CrashReports {
             return false
         }
 
-        // Load CFBundleVersion. Only need to do this at install
-        // as it cannot change without reloading the app
-        deviceDataDictionary[CrashReportCustomDataKeys.buildId.rawValue] =
-            Bundle.main.infoDictionary?["CFBundleVersion"] as? String
-
-        // async in order to load session.id
-        DispatchQueue.main.async { [weak self] in
-            self?.updateDeviceStats()
+        DispatchQueue.main.async { [weak customDataCache, deviceDataQueue] in
+            customDataCache?.collectDeviceStats(on: deviceDataQueue)
         }
         startPollingForDeviceStats()
 
@@ -220,15 +252,16 @@ public class CrashReports {
     // MARK: - Private methods
 
 
-    /// Updates the span name with report data.
-    ///
-    /// Only updates if the provided name is not empty.
-    func updateSpanName(_ name: String) {
-        guard !name.isEmpty else {
-            return
+    /// Stages metadata that the native reporter copies before registering its fatal handlers.
+    private func seedCustomDataBeforeEnable() {
+        do {
+            try reporter.stageBeforeEnable()
         }
-
-        crashSpanName = name
+        catch {
+            logger.log(level: .warn) {
+                "Failed to cache initial metadata for crash reports."
+            }
+        }
     }
 
     /// Returns true if debugger is attached.
@@ -254,73 +287,29 @@ public class CrashReports {
         return debuggerIsAttached
     }
 
-    /// Device stats handler.
-    ///
-    /// This added device stats and Session ID to PLCrashReporter
-    /// so that it will be included in a future crash report.
-    private func updateDeviceStats() {
-        deviceDataQueue.async {
-            do {
-                if let sessionId = self.sharedState?.sessionId {
-                    self.deviceDataDictionary[CrashReportCustomDataKeys.sessionId.rawValue] = sessionId
-                }
-                self.deviceDataDictionary[CrashReportCustomDataKeys.battery.rawValue] = CrashReportDeviceStats.batteryLevel
-                self.deviceDataDictionary[CrashReportCustomDataKeys.disk.rawValue] = CrashReportDeviceStats.freeDiskSpace
-                self.deviceDataDictionary[CrashReportCustomDataKeys.memory.rawValue] = CrashReportDeviceStats.freeMemory
-                let customData = try NSKeyedArchiver.archivedData(
-                    withRootObject: self.deviceDataDictionary,
-                    requiringSecureCoding: false
-                )
-
-                // Update crash reporter on main queue since it might touch UI-related properties
-                DispatchQueue.main.async {
-                    self.crashReporter?.customData = customData
-                }
-            }
-            catch {
-                // We have failed to archive the custom data dictionary.
-                self.logger.log(level: .warn) {
-                    "Failed to add the device stats to the crash reports data."
-                }
-            }
-        }
-    }
-
     public func crashReportUpdateScreenName(_ screenName: String) {
-        deviceDataQueue.async {
-            self.deviceDataDictionary[CrashReportCustomDataKeys.screenName.rawValue] = screenName
-        }
-        updateDeviceStats()
+        customDataCache.setScreenName(screenName)
+        customDataCache.collectDeviceStats(on: deviceDataQueue)
     }
 
-    /// Device data and Session ID is collected every 5 seconds and sent to `PLCrashReporter`.
+    /// Starts sampling independently of the installer's run loop.
     private func startPollingForDeviceStats() {
-        let repeatSeconds: Double = 5
-        dataUpdateTimer = Timer.scheduledTimer(withTimeInterval: repeatSeconds, repeats: true) { _ in
-            self.updateDeviceStats()
+        let timer = DispatchSource.makeTimerSource(queue: deviceDataQueue)
+        timer.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5))
+        timer.setEventHandler { [weak customDataCache] in
+            customDataCache?.sampleDeviceStats()
         }
-    }
-
-    /// AppState handler.
-    func appStateHandler(report: SPLKPLCrashReport) -> String {
-        var appState = CrashReportConstants.unknownValue
-        if let sharedState {
-            let timebasedAppState =
-                sharedState.applicationState(for: report.systemInfo.timestamp)
-                ?? CrashReportConstants.unknownValue
-
-            appState = timebasedAppState
-        }
-        return appState
+        dataUpdateTimer = timer
+        timer.activate()
     }
 
     func send(
         crashReport: [CrashReportKeys: Any],
         sharedState: (any AgentSharedState)?,
-        timestamp: Date
+        timestamp: Date,
+        tracerProvider: (any TracerProvider)? = nil
     ) -> SpanId {
-        let tracer = OpenTelemetry.instance
-            .tracerProvider
+        let tracer = (tracerProvider ?? OpenTelemetry.instance.tracerProvider)
             .get(
                 instrumentationName: CrashReportConstants.instrumentationName,
                 instrumentationVersion: sharedState?.agentVersion
@@ -332,6 +321,15 @@ public class CrashReports {
 
         for (key, value) in crashReport {
             crashSpan.clearAndSetAttribute(key: key.rawValue, value: toAttributeValue(value))
+        }
+
+        // The session ID stamped at span start belongs to the reporting launch, not the crash.
+        if crashReport[.sessionId] == nil {
+            crashSpan.setAttribute(key: CrashReportKeys.sessionId.rawValue, value: nil)
+
+            logger.log(level: .debug) {
+                "The pending crash report has no session ID, so it is dropped."
+            }
         }
 
         crashSpan.end(time: timestamp)

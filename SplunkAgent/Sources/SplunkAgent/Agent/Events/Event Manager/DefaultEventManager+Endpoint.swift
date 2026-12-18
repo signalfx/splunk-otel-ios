@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+internal import CiscoDiskStorage
 import Foundation
 import OpenTelemetrySdk
 internal import SplunkOpenTelemetry
@@ -92,22 +93,24 @@ extension DefaultEventManager {
     }
 
     static func createProcessors(
-        traceUrl: URL?,
-        sessionReplayUrl: URL?,
-        accessToken: String?,
+        endpoint: EndpointConfiguration?,
         configuration: any AgentConfigurationProtocol,
-        agent: SplunkRum
+        agent: SplunkRum,
+        registerProvidersGlobally: Bool,
+        replayDiskStorage: (any DiskStorage)?
     ) -> Processors {
         let resources = buildResources(configuration: configuration)
+        let traceUrl = endpoint?.traceEndpoint
+        let accessToken = endpoint?.rumAccessToken
 
         // Initialize session replay processor (operates in pending mode when endpoint is nil)
         let replayProcessor = OTLPSessionReplayEventProcessor(
-            with: sessionReplayUrl,
+            with: endpoint?.sessionReplayEndpoint,
             resources: resources,
             runtimeAttributes: agent.runtimeAttributes,
-            globalAttributes: { agent.globalAttributes.getAll() },
             debugEnabled: configuration.enableDebugLogging,
-            accessToken: accessToken
+            accessToken: accessToken,
+            diskStorage: replayDiskStorage
         )
 
         // Initialize trace processor
@@ -121,6 +124,7 @@ extension DefaultEventManager {
             accessToken: accessToken,
             activityTracker: agent.currentSession,
             enforcesSessionPolicy: true,
+            registerTracerProviderGlobally: registerProvidersGlobally,
             didIntercept: { [weak agent] spans in
                 // Spans that survived interception are about to be exported, which makes
                 // them the telemetry that releases a held session start event.
@@ -146,7 +150,8 @@ extension DefaultEventManager {
             with: traceUrl,
             resources: resources,
             debugEnabled: configuration.enableDebugLogging,
-            traceProcessor: traceProc
+            traceProcessor: traceProc,
+            registerLoggerProviderGlobally: registerProvidersGlobally
         )
 
         return Processors(

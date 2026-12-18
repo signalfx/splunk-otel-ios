@@ -83,13 +83,15 @@ public class OTLPLogToSpanEventProcessor: LogEventProcessor {
         with traceUrl: URL?,
         resources: AgentResources,
         debugEnabled: Bool,
-        traceProcessor: OTLPTraceProcessor
+        traceProcessor: OTLPTraceProcessor,
+        registerLoggerProviderGlobally: Bool = true
     ) {
         self.init(
             with: traceUrl,
             resources: resources,
             debugEnabled: debugEnabled,
             tracerProvider: traceProcessor.tracerProvider,
+            registerLoggerProviderGlobally: registerLoggerProviderGlobally,
             spanFlusher: { timeout in
                 traceProcessor.forceFlushBufferedSpans(timeout: timeout)
             }
@@ -101,13 +103,15 @@ public class OTLPLogToSpanEventProcessor: LogEventProcessor {
         resources: AgentResources,
         debugEnabled: Bool,
         tracerProvider: any TracerProvider,
+        registerLoggerProviderGlobally: Bool = true,
         spanFlusher: @escaping (TimeInterval?) -> ExportResult = { _ in .failure }
     ) {
         let state = Self.makeInitializationState(
             resources: resources,
             debugEnabled: debugEnabled,
             tracerProviderProvider: { tracerProvider },
-            spanFlusher: spanFlusher
+            spanFlusher: spanFlusher,
+            registerLoggerProviderGlobally: registerLoggerProviderGlobally
         )
 
         loggerProvider = state.loggerProvider
@@ -121,7 +125,8 @@ public class OTLPLogToSpanEventProcessor: LogEventProcessor {
         resources: AgentResources,
         debugEnabled: Bool,
         tracerProviderProvider: @escaping () -> any TracerProvider,
-        spanFlusher: @escaping (TimeInterval?) -> ExportResult
+        spanFlusher: @escaping (TimeInterval?) -> ExportResult,
+        registerLoggerProviderGlobally: Bool = true
     ) -> InitializationState {
         #if DEBUG
             var resource = Resource()
@@ -134,6 +139,10 @@ public class OTLPLogToSpanEventProcessor: LogEventProcessor {
             tracerProviderProvider: tracerProviderProvider,
             spanFlusher: spanFlusher
         )
+
+        if registerLoggerProviderGlobally {
+            OpenTelemetry.registerLoggerProvider(loggerProvider: loggerProvider)
+        }
 
         #if DEBUG
             return InitializationState(loggerProvider: loggerProvider, resource: resource)
@@ -167,12 +176,7 @@ public class OTLPLogToSpanEventProcessor: LogEventProcessor {
         let loggerProviderBuilder = LoggerProviderBuilder()
             .with(processors: processors)
 
-        let loggerProvider = loggerProviderBuilder.build()
-
-        // Set default logger provider
-        OpenTelemetry.registerLoggerProvider(loggerProvider: loggerProvider)
-
-        return loggerProvider
+        return loggerProviderBuilder.build()
     }
 
 

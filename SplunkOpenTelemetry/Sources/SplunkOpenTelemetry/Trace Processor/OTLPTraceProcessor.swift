@@ -122,6 +122,8 @@ public class OTLPTraceProcessor: TraceProcessor {
     /// Pass `enforcesSessionPolicy: true` only for a processor that belongs to an agent. A standalone
     /// processor has no sessions, so its spans must not be filtered by session.
     ///
+    /// Disable `registerTracerProviderGlobally` to use the pipeline without changing the process-wide provider.
+    ///
     /// `didIntercept` receives the spans that the session check and the interceptor let through, just before export.
     package init(
         with tracesEndpoint: URL?,
@@ -133,6 +135,7 @@ public class OTLPTraceProcessor: TraceProcessor {
         accessToken: String? = nil,
         activityTracker: ActivityTracker,
         enforcesSessionPolicy: Bool,
+        registerTracerProviderGlobally: Bool = true,
         didIntercept: (([SpanData]) -> Void)? = nil
     ) {
         let backgroundTraceExporter = Self.makeBackgroundTraceExporter(
@@ -153,7 +156,8 @@ public class OTLPTraceProcessor: TraceProcessor {
 
         let state = Self.makeInitializationState(
             backgroundTraceExporter: backgroundTraceExporter,
-            configuration: pipelineConfiguration
+            configuration: pipelineConfiguration,
+            registerTracerProviderGlobally: registerTracerProviderGlobally
         )
 
         self.backgroundTraceExporter = backgroundTraceExporter
@@ -218,7 +222,8 @@ public class OTLPTraceProcessor: TraceProcessor {
 
     private static func makeInitializationState(
         backgroundTraceExporter: any EndpointConfigurableSpanExporter,
-        configuration: PipelineConfiguration
+        configuration: PipelineConfiguration,
+        registerTracerProviderGlobally: Bool = true
     ) -> InitializationState {
 
         // Initialize attribute checker proxy exporter
@@ -280,8 +285,9 @@ public class OTLPTraceProcessor: TraceProcessor {
 
         let tracerProvider = tracerProviderBuilder.build()
 
-        // Register default tracer provider
-        OpenTelemetry.registerTracerProvider(tracerProvider: tracerProvider)
+        if registerTracerProviderGlobally {
+            OpenTelemetry.registerTracerProvider(tracerProvider: tracerProvider)
+        }
 
         return InitializationState(
             tracerProvider: tracerProvider,
