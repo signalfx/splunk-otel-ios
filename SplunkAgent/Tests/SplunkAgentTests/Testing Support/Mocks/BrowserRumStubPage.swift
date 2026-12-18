@@ -57,12 +57,12 @@ limitations under the License.
         ///
         /// Under Thread Sanitizer, the first page load of a test process can take about a minute on a
         /// busy machine, so the wait is longer there.
-        static let timeout: TimeInterval = isThreadSanitizerLoaded ? 120 : 30
+        nonisolated static let timeout: TimeInterval = isThreadSanitizerLoaded ? 120 : 30
 
         /// Whether the Thread Sanitizer runtime is loaded into the test process.
         ///
         /// `RTLD_DEFAULT` (-2) makes `dlsym` search every loaded image.
-        private static let isThreadSanitizerLoaded = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil
+        private nonisolated static let isThreadSanitizerLoaded = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil
 
         static let html = """
             <!DOCTYPE html>
