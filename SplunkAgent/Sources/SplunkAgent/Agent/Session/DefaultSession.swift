@@ -22,10 +22,12 @@ internal import SplunkCommon
 /// Manages the current session and the persisted session history.
 final class DefaultSession: AgentSession, SessionAttributedActivityTracker, Sendable {
 
-    /// The serial queue guards the private state and retains the observation and timer tokens.
+    /// Serializes access to session state, including its observation and timer tokens.
     ///
-    /// The dispatch-specific key allows reentry. A checked Mutex-backed design would need a higher
-    /// deployment floor and a replacement for the queue's FIFO ordering and reentry.
+    /// After initialization all access runs on the serial queue. Its dispatch-specific key allows reentry.
+    /// For checked `Sendable`, a `Synchronization.Mutex` needs higher deployment targets and explicit
+    /// access to the already-locked state in nested calls. Keep queued activity and accepted telemetry
+    /// ordered with synchronous transactions.
     private final class SessionAccess: @unchecked Sendable {
 
         private let queue = DispatchQueue(label: PackageIdentifier.default(named: "sessionAccess"))
