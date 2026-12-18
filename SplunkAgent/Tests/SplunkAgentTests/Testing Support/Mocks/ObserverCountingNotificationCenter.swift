@@ -19,7 +19,15 @@ import Foundation
 
 /// A notification center that records block observer registration and removal.
 ///
-/// The recording lock protects the tokens. Foundation handles observer delivery.
+/// Every read and write of the added and removed token lists takes `lock`. The inspection APIs
+/// expose only counts and match results. Registration and removal call into Foundation outside the lock.
+///
+/// With a Swift 6 toolchain and test targets that support `Synchronization.Mutex` (iOS 18 and
+/// corresponding platform versions), a checked `Sendable` recorder can hold the bookkeeping in
+/// a mutex. It must account for ownership of the non-Sendable tokens and preserve their lifetimes
+/// and identity matching. Swift still requires subclasses to restate `NotificationCenter`'s inherited
+/// `@unchecked Sendable` conformance. To remove the declaration, inject a recorder that wraps a
+/// `NotificationCenter` and forwards observer registration and removal.
 final class ObserverCountingNotificationCenter: NotificationCenter, @unchecked Sendable {
 
     private let lock = NSLock()

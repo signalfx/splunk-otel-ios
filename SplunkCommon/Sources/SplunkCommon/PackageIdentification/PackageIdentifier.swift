@@ -21,6 +21,11 @@ import Foundation
 public struct PackageIdentifier: PackageIdentification {
 
     /// Holds the process identifier for synchronous callers on all deployment targets.
+    ///
+    /// Every read and write of `storedValue` takes `lock`, and callers receive a `String` value.
+    /// Once the package requires a Swift 6 toolchain and deployment targets that support
+    /// `Synchronization.Mutex` (iOS 18 and corresponding platform versions), store the string in
+    /// a `let Mutex<String>` and use checked `Sendable` while keeping the accessors synchronous.
     private final class DefaultIdentifier: @unchecked Sendable {
 
         private let lock = NSLock()

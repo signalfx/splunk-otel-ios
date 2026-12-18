@@ -23,13 +23,13 @@ import Foundation
 
 /// Stores and manages available sessions.
 ///
-/// Every read and change of the session list, including a merge with the stored list, goes through one lock.
-/// Writes to storage happen outside the lock: `UserDefaults` posts `didChangeNotification` before `set`
-/// returns, and an observer of it can read the session list, as `Session.sessionId(for:)` does.
+/// `lock` guards the list, recovery and write state, read failure, and observer token once initialized.
+/// Recovery reads and merges history under one lock. Storage writes and observer removal run outside it.
+/// `UserDefaults.set` can synchronously notify observers that read the history.
 ///
-/// The lock guards the list, startup cutoff, read failure, observer token, and write state.
-/// The reader, writer, and state reader are independently Sendable. A Mutex-backed state would allow
-/// checked conformance when the deployment floor supports it.
+/// For checked `Sendable`, put the mutable fields in one `Synchronization.Mutex` when deployment
+/// targets support it. Preserve the single-writer handoff and take and clear the non-Sendable
+/// observer token under the lock before removing it. The reader and writer are already `Sendable`.
 final class SessionsModel: @unchecked Sendable {
 
     // MARK: - Static constants

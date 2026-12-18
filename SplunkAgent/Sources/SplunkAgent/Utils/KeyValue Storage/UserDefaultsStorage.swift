@@ -142,6 +142,10 @@ final class UserDefaultsStorage: KeyValueStorage {
 extension UserDefaultsStorage {
 
     /// Reads and replaces values under an immutable prefix in standard preferences.
+    ///
+    /// Session history can share this checked `Sendable` value across queues. It captures the
+    /// prefix by value and resolves `UserDefaults.standard` inside each preferences operation.
+    /// A later change to the original storage's prefix cannot redirect an existing history reader or writer.
     struct ReadWriteAccess: Sendable {
 
         private let keysPrefix: String?
