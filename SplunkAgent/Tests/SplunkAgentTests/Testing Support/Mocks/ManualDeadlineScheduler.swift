@@ -20,13 +20,17 @@ import Foundation
 @testable import SplunkAgent
 
 /// Records session deadline calls so a test can run them at a time it chooses.
-final class ManualDeadlineScheduler {
+///
+/// The lock guards the recorded calls, and each call protects cancellation with its
+/// own lock. Swift Mutex could replace the locks and allow checked conformances
+/// when the minimum OS supports it.
+final class ManualDeadlineScheduler: @unchecked Sendable {
 
     // MARK: - Recorded call
 
-    final class Call: SessionDeadlineCall {
+    final class Call: SessionDeadlineCall, @unchecked Sendable {
         let deadline: Date
-        let run: () -> Void
+        let run: @Sendable () -> Void
 
         private let lock = NSLock()
         private var cancelled = false
@@ -37,7 +41,7 @@ final class ManualDeadlineScheduler {
             return cancelled
         }
 
-        init(deadline: Date, run: @escaping () -> Void) {
+        init(deadline: Date, run: @escaping @Sendable () -> Void) {
             self.deadline = deadline
             self.run = run
         }
@@ -66,7 +70,7 @@ final class ManualDeadlineScheduler {
 
     // MARK: - Scheduling
 
-    func schedule(at deadline: Date, run: @escaping () -> Void) -> SessionDeadlineCall? {
+    func schedule(at deadline: Date, run: @escaping @Sendable () -> Void) -> SessionDeadlineCall? {
         let call = Call(deadline: deadline, run: run)
 
         lock.lock()
@@ -78,11 +82,12 @@ final class ManualDeadlineScheduler {
 
     /// Runs every pending call whose deadline is at or before `date`, as the main queue would.
     func runDue(at date: Date) {
-        let due = pendingCalls().filter { $0.deadline <= date }
+        let due = lock.withLock {
+            let due = calls.filter { !$0.isCancelled && $0.deadline <= date }
+            calls.removeAll { call in due.contains { $0 === call } }
 
-        lock.lock()
-        calls.removeAll { call in due.contains { $0 === call } }
-        lock.unlock()
+            return due
+        }
 
         for call in due {
             call.run()

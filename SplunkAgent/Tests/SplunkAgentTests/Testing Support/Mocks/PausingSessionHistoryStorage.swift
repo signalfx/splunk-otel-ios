@@ -19,16 +19,17 @@ import Foundation
 
 @testable import SplunkAgent
 
-/// An in-memory key-value storage that can pause its next update until the test resumes it.
+/// A history writer that can pause its next update until the test resumes it.
 ///
-/// A session saves its sessions with ``update(_:forKey:)`` while it rotates, so a test can hold a
+/// A session saves its sessions with ``updateSessions(_:forKey:)`` while it rotates, so a test can hold a
 /// rotation at that point and start another one meanwhile.
-final class PausingKeyValueStorage: KeyValueStorage {
+/// The lock guards the pause flag. Semaphores coordinate the pause.
+/// A Mutex-backed state could provide checked conformance at a higher deployment floor.
+final class PausingSessionHistoryStorage: SessionHistoryWriter, @unchecked Sendable {
 
     // MARK: - Private
 
     private let lock = NSLock()
-    private var values: [String: Any] = [:]
     private var pausesNextUpdate = false
     private let updatePaused = DispatchSemaphore(value: 0)
     private let updateResumed = DispatchSemaphore(value: 0)
@@ -56,21 +57,9 @@ final class PausingKeyValueStorage: KeyValueStorage {
     }
 
 
-    // MARK: - KeyValueStorage
+    // MARK: - SessionHistoryWriter
 
-    func insert(_ value: Codable, forKey key: String) throws {
-        lock.withLock {
-            values[key] = value
-        }
-    }
-
-    func read<T: Codable>(forKey key: String) throws -> T? {
-        lock.withLock {
-            values[key] as? T
-        }
-    }
-
-    func update(_ value: Codable, forKey key: String) throws {
+    func updateSessions(_: [SessionItem], forKey _: String) {
         let pauses = lock.withLock {
             defer { pausesNextUpdate = false }
 
@@ -80,16 +69,6 @@ final class PausingKeyValueStorage: KeyValueStorage {
         if pauses {
             updatePaused.signal()
             updateResumed.wait()
-        }
-
-        lock.withLock {
-            values[key] = value
-        }
-    }
-
-    func delete(forKey key: String) throws {
-        lock.withLock {
-            values[key] = nil
         }
     }
 }

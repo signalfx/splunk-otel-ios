@@ -49,16 +49,16 @@ extension DefaultSessionTests {
         XCTAssertEqual(scheduler.pendingDeadlines, [start.addingTimeInterval(14_400)])
 
         let backgroundDate = fixture.clock.now
-        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        withExtendedLifetime(agent) {
+            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        }
 
         XCTAssertEqual(scheduler.pendingDeadlines, [backgroundDate.addingTimeInterval(900)])
-        XCTAssertTrue(fixture.session.owner === agent)
     }
 
     func testSessionWithoutOwnerUsesDefaultLimits() {
         let fixture = makeFixture(activity: .active)
 
-        XCTAssertNil(fixture.session.owner)
         XCTAssertEqual(fixture.session.sessionTimeout, 900)
         XCTAssertEqual(fixture.session.maxSessionLength, 14_400)
     }
@@ -77,7 +77,7 @@ extension DefaultSessionTests {
             appStateManager: AppStateManager(appStateModel: AppStateModel(storage: storage)),
             sessionSampler: SamplerFactory.alwaysOnSampler()
         )
-        session.owner = agent
+        session.attachOwner(agent)
         session.activate()
 
         return agent

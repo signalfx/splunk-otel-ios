@@ -36,7 +36,7 @@ final class DefaultRuntimeAttributes: AgentRuntimeAttributes {
     private let appInstallationId: String
 
     /// Synchronous holder for the current screen name.
-    private let currentScreenName = CurrentScreenName()
+    private let currentScreenName: CurrentScreenName
 
 
     // MARK: - RuntimeAttributes protocol
@@ -100,6 +100,7 @@ final class DefaultRuntimeAttributes: AgentRuntimeAttributes {
     init(for owner: SplunkRum) {
         self.owner = owner
         customValue = [:]
+        currentScreenName = owner.currentScreenName
 
         let queueName = PackageIdentifier.default(named: "runtimeAttributesAccess")
         accessQueue = DispatchQueue(label: queueName, qos: .userInitiated)

@@ -53,7 +53,7 @@ final class CustomTrackingClockSetBackTests: XCTestCase {
 
         // The stored sessions hold one earlier session; the session object closes it and starts the current one.
         let sessionsModel = SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
-        sessionsModel.sessions = [SessionItem(id: Self.endedSessionId, start: Date().addingTimeInterval(-120))]
+        sessionsModel.append(SessionItem(id: Self.endedSessionId, start: Date().addingTimeInterval(-120)))
         // The app is active, so the agent's activation creates the current session at once
         let session = DefaultSession(sessionsModel: sessionsModel, applicationActivity: { .active }, scheduleDeadline: { _, _ in nil })
         let configuration = try ConfigurationTestBuilder.buildDefault()

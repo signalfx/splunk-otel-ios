@@ -123,11 +123,11 @@ final class SessionLifecycleFixture {
         allowBackgroundSessionCreation: Bool = false,
         sessionTimeout: Double = 900,
         maxSessionLength: Double = 14_400,
-        idGenerator: (() -> String)? = nil
+        idGenerator: (@Sendable () -> String)? = nil
     ) throws {
         let model = SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
         let clock = DefaultSessionTests.TestClock(now: Date())
-        let ids = DefaultSessionTests.TestIdGenerator()
+        let ids = TestIdGenerator()
         let currentActivity = DefaultSessionTests.TestActivity(activity)
         let center = NotificationCenter()
         let scheduler = ManualDeadlineScheduler()
@@ -137,7 +137,7 @@ final class SessionLifecycleFixture {
             sessionsModel: model,
             allowBackgroundSessionCreation: allowBackgroundSessionCreation,
             clock: { clock.now },
-            idGenerator: idGenerator ?? ids.make,
+            idGenerator: idGenerator ?? { ids.make() },
             notificationCenter: center,
             applicationActivity: { currentActivity.value },
             scheduleDeadline: { deadline, call in
@@ -159,7 +159,7 @@ final class SessionLifecycleFixture {
             appStateManager: AppStateManager(appStateModel: AppStateModel(storage: storage)),
             sessionSampler: SamplerFactory.alwaysOnSampler()
         )
-        session.owner = agent
+        session.attachOwner(agent)
         agent.eventManager = SessionLifecycleEventManager(log: log)
 
         self.session = session

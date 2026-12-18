@@ -175,8 +175,8 @@ extension SessionlessActivityTests {
     final class Fixture {
         let session: DefaultSession
         let model: SessionsModel
-        let clock: TestClock
-        let activity: TestActivity
+        let clock: DefaultSessionTests.TestClock
+        let activity: DefaultSessionTests.TestActivity
         let recorder: RecordingSpanProcessor
 
         private let notificationCenter: NotificationCenter
@@ -188,15 +188,15 @@ extension SessionlessActivityTests {
         init(activity: ApplicationActivity) {
             let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)
             let model = SessionsModel(storage: storage)
-            let clock = TestClock()
-            let currentActivity = TestActivity(activity)
+            let clock = DefaultSessionTests.TestClock(now: Date())
+            let currentActivity = DefaultSessionTests.TestActivity(activity)
             let notificationCenter = NotificationCenter()
             let ids = TestIdGenerator()
 
             let session = DefaultSession(
                 sessionsModel: model,
                 clock: { clock.now },
-                idGenerator: ids.make,
+                idGenerator: { ids.make() },
                 notificationCenter: notificationCenter,
                 applicationActivity: { currentActivity.value }
             )
@@ -255,31 +255,6 @@ extension SessionlessActivityTests {
 
         init(session: DefaultSession) {
             self.session = session
-        }
-    }
-
-    final class TestClock {
-        private(set) var now = Date()
-
-        func advance(by interval: TimeInterval) {
-            now = now.addingTimeInterval(interval)
-        }
-    }
-
-    final class TestActivity {
-        var value: ApplicationActivity
-
-        init(_ value: ApplicationActivity) {
-            self.value = value
-        }
-    }
-
-    final class TestIdGenerator {
-        private var next = 0
-
-        func make() -> String {
-            next += 1
-            return "session-\(next)"
         }
     }
 

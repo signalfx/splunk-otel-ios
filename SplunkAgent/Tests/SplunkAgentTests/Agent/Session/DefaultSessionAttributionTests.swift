@@ -161,12 +161,12 @@ final class DefaultSessionAttributionTests: XCTestCase {
     ) throws -> DefaultSession {
         let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: named)
         let model = SessionsModel(storage: storage)
-        model.sessions = items
+        items.forEach(model.append)
         model.sync()
 
         return DefaultSession(
             sessionsModel: model,
-            clock: Date.init,
+            clock: { Date() },
             applicationActivity: { .inactive },
             scheduleDeadline: { _, _ in nil }
         )

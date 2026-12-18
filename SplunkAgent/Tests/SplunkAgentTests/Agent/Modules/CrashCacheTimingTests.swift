@@ -78,9 +78,10 @@ limitations under the License.
 
         /// Saving the new session can invoke app code before the public did-reset notification.
         func testWorkerRotationCachesIdBeforeStorageReturns() throws {
-            let storage = PausingKeyValueStorage()
+            let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: #function)
+            let writer = PausingSessionHistoryStorage()
             let session = DefaultSession(
-                sessionsModel: SessionsModel(storage: storage),
+                sessionsModel: SessionsModel(storage: storage, writer: writer),
                 allowBackgroundSessionCreation: true,
                 notificationCenter: NotificationCenter(),
                 applicationActivity: { .active },
@@ -93,15 +94,15 @@ limitations under the License.
             let crashReports = makeCrashCacheReporter(sharedState: sharedState)
             session.setCrashSessionIdPublisher(crashReports.makeSessionIdPublisher())
 
-            storage.pauseNextUpdate()
+            writer.pauseNextUpdate()
             let worker = DispatchWorkItem { session.rotateSession() }
             DispatchQueue.global().async(execute: worker)
             defer {
-                storage.resumeUpdate()
+                writer.resumeUpdate()
                 XCTAssertEqual(worker.wait(timeout: .now() + 5), .success)
             }
 
-            XCTAssertTrue(storage.waitUntilUpdatePaused())
+            XCTAssertTrue(writer.waitUntilUpdatePaused())
             let currentId = try XCTUnwrap(session.currentSessionId)
             XCTAssertNotEqual(currentId, previousId)
             XCTAssertEqual(cachedSessionId(in: crashReports), currentId)

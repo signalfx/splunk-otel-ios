@@ -68,7 +68,7 @@ final class AgentTestBuilder {
         )
 
         // Links the current session with the agent
-        (agent.currentSession as? DefaultSession)?.owner = agent
+        (agent.currentSession as? DefaultSession)?.attachOwner(agent)
         (agent.currentSession as? DefaultSession)?.activate()
 
         // Each agent adds a log processor to the shared log pool, and every processor prints every

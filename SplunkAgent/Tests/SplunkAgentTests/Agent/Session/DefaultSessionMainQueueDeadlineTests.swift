@@ -36,16 +36,16 @@ extension DefaultSessionTests {
 
     func testMainQueueDeadlineRunsOnMainThread() {
         let ran = expectation(description: "deadline call ran")
-        var ranOnMainThread: Bool?
+        let ranOnMainThread = LockedValue<Bool?>(nil)
         let call = DefaultSession.scheduleOnMainQueue(at: Date().addingTimeInterval(0.05)) {
-            ranOnMainThread = Thread.isMainThread
+            ranOnMainThread.value = Thread.isMainThread
             ran.fulfill()
         }
 
         wait(for: [ran], timeout: 5)
         call?.cancel()
 
-        XCTAssertEqual(ranOnMainThread, true)
+        XCTAssertEqual(ranOnMainThread.value, true)
     }
 
     func testCancelledMainQueueDeadlineNotRun() {

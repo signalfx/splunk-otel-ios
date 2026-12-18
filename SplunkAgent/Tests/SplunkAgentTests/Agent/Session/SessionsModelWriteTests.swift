@@ -61,17 +61,16 @@ final class SessionsModelWriteTests: XCTestCase {
         let sessionModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter()) { .available }
         sessionModel.append(first)
 
-        var hasAppended = false
+        let hasAppended = LockedValue(false)
         let observer = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: nil,
             queue: nil
         ) { _ in
-            guard !hasAppended else {
+            guard hasAppended.setIfFalse() else {
                 return
             }
 
-            hasAppended = true
             sessionModel.append(second)
             sessionModel.sync()
         }

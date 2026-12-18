@@ -151,7 +151,7 @@ final class API10SessionTests: XCTestCase {
         let defaultSession = try DefaultSessionTestBuilder.build(named: testName)
         let agent = try AgentTestBuilder.buildDefault()
         agent.currentSession = defaultSession
-        defaultSession.owner = agent
+        defaultSession.attachOwner(agent)
 
         let metadataBefore = try XCTUnwrap(agent.session.metadata)
         let jsonBefore = try XCTUnwrap(Data(base64Encoded: metadataBefore))

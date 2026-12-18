@@ -291,7 +291,7 @@ extension DefaultSession {
     /// Callers hold the access queue and make the change in the same critical section, so the queue order is
     /// the order of the changes. They call ``SessionResetNotifications/postQueuedOnMainThread()`` after they
     /// leave the access queue, so observers never run inside it.
-    func enqueueTransitionLocked(_ transition: SessionTransition, afterDelivery: (() -> Void)? = nil) {
+    func enqueueTransitionLocked(_ transition: SessionTransition, afterDelivery: SessionResetNotifications.AfterDelivery? = nil) {
         // UserDefaults can invoke app observers inline when the caller saves this change.
         publishCrashSessionIdLocked(transition.currentSessionId)
         resetNotifications.enqueue(

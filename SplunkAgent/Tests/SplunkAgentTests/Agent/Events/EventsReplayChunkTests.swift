@@ -29,18 +29,6 @@ import XCTest
 /// covers a chunk's start.
 final class EventsReplayChunkTests: XCTestCase {
 
-    // MARK: - Types
-
-    /// An agent wired to a Session Replay stand-in through its real publish path.
-    private struct Fixture {
-        /// Holds the agent for the test, as the event manager keeps only an unowned reference to it.
-        let agent: SplunkRum
-        let session: DefaultSession
-        let module: ReplayChunkTestModule
-        let eventManager: DefaultEventManager
-    }
-
-
     // MARK: - Constants
 
     private static let storageName = "eventsReplayChunkTests"
@@ -173,19 +161,19 @@ final class EventsReplayChunkTests: XCTestCase {
     /// and writes nothing over the stored sessions. Launch B reads the earlier session and sends the chunk under it.
     func testReplayChunkOfUnreadLaunchIsSentAtNextLaunch() throws {
         let earlierStart = Date().addingTimeInterval(-60)
-        let storage = try UserDefaultsStorageTestBuilder.buildCleanStorage(
-            named: Self.storageName,
-            storing: [Self.earlierSession(startingAt: earlierStart)]
-        )
+        let earlier = Self.earlierSession(startingAt: earlierStart)
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: #function)
         let metadata = Self.makeMetadata(startingAt: earlierStart.addingTimeInterval(30))
 
-        // Launch A: the stored sessions cannot be read, and protected data is not available
-        let launchA = try makeFixture(storage: UnreadableKeyValueStorage(wrapping: storage)) { .unavailable }
-        XCTAssertFalse(launchA.session.sessionsModel.didReadStoredSessions, "Precondition: launch A read nothing.")
+        // Launch A sees an empty read. Earlier bytes are present before the first held save.
+        let model = SessionsModel(storage: storage, notificationCenter: NotificationCenter()) { .unavailable }
+        try storage.update([earlier], forKey: UserDefaultsStorageTestBuilder.defaultKey)
+        let launchA = try ReplayChunkTestFixture.build(sessionsModel: model, in: self)
+        XCTAssertFalse(launchA.model.didReadStoredSessions, "Precondition: launch A read nothing.")
         XCTAssertEqual(publishAnswer(of: launchA.eventManager, for: metadata), false)
 
-        // Launch B: reads the earlier session, which launch A did not write over
-        let launchB = try makeFixture(storage: storage)
+        // Launch B reads the earlier session, which launch A did not write over.
+        let launchB = try ReplayChunkTestFixture.build(sessionsModel: SessionsModel(storage: storage), in: self)
         XCTAssertEqual(
             launchB.session.sessionId(for: metadata.timestamp),
             Self.earlierSessionId,
@@ -312,60 +300,20 @@ final class EventsReplayChunkTests: XCTestCase {
     /// Builds an agent whose session reads the given stored sessions, or finds nothing stored when `nil`.
     ///
     /// At creation the session closes the newest stored session and starts the current one, as at an app launch.
-    private func makeFixture(storedSessions: [SessionItem]?) throws -> Fixture {
-        guard let storedSessions else {
-            return try makeFixture(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: Self.storageName))
-        }
+    private func makeFixture(storedSessions: [SessionItem]?) throws -> ReplayChunkTestFixture {
+        let storage =
+            if let storedSessions {
+                try UserDefaultsStorageTestBuilder.buildCleanStorage(named: Self.storageName, storing: storedSessions)
+            }
+            else {
+                UserDefaultsStorageTestBuilder.buildCleanStorage(named: Self.storageName)
+            }
 
-        return try makeFixture(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: Self.storageName, storing: storedSessions))
-    }
-
-    /// Builds an agent, as at an app launch, whose session reads and writes its sessions in the given storage.
-    ///
-    /// The session list hears no availability notifications; `protectedDataState` says whether protected data
-    /// is available.
-    private func makeFixture(
-        storage: KeyValueStorage,
-        protectedDataState: @escaping () -> ProtectedDataState = { .available }
-    ) throws -> Fixture {
-        // Building the event manager registers its tracer provider globally
-        restoreOpenTelemetryGlobalsAtTeardown()
-
-        let sessionsModel = SessionsModel(storage: storage, notificationCenter: NotificationCenter(), protectedDataState: protectedDataState)
-
-        // As at a launch with the default `allowBackgroundSessionCreation` (`true`): activation creates the session
-        let session = DefaultSession(
-            sessionsModel: sessionsModel,
-            allowBackgroundSessionCreation: true,
-            applicationActivity: { .active },
-            scheduleDeadline: { _, _ in nil }
-        )
-        let configuration = try ConfigurationTestBuilder.buildDefault()
-        let agent = try AgentTestBuilder.build(with: configuration, session: session)
-        stopAtTeardown(agent)
-
-        let modulesManager = DefaultModulesManager(
-            rawConfiguration: nil,
-            moduleConfigurations: nil,
-            for: ReplayChunkTestModulesPool.self
-        )
-        agent.modulesManager = modulesManager
-
-        let eventManager = try DefaultEventManager(with: configuration, agent: agent)
-        agent.eventManager = eventManager
-        agent.registerModulePublish()
-
-        // In-memory stand-ins for the persistent index and the recording-event memory
-        eventManager.sessionReplayIndexer = MockEventIndexer(isReady: true)
-        eventManager.sessionReplayMemorizer = MockEventMemorizer()
-
-        let module = try XCTUnwrap(modulesManager.module(ofType: ReplayChunkTestModule.self))
-
-        return Fixture(agent: agent, session: session, module: module, eventManager: eventManager)
+        return try ReplayChunkTestFixture.build(sessionsModel: SessionsModel(storage: storage), in: self)
     }
 
     /// An earlier session, two minutes old, whose stored end bounds its window at the given time since 1970.
-    private func makeSessionWindowFixture(endingAt windowEnd: TimeInterval) throws -> Fixture {
+    private func makeSessionWindowFixture(endingAt windowEnd: TimeInterval) throws -> ReplayChunkTestFixture {
         let sessionStart = Date().addingTimeInterval(-120)
         let earlier = SessionItem(id: Self.earlierSessionId, start: sessionStart, closed: true, end: Date(timeIntervalSince1970: windowEnd))
 
@@ -375,15 +323,15 @@ final class EventsReplayChunkTests: XCTestCase {
     /// Publishes a chunk straight to the event manager and returns its answer to the module.
     private func publishAnswer(of eventManager: DefaultEventManager, for metadata: CiscoSessionReplay.Metadata) -> Bool? {
         let answered = expectation(description: "The agent answers the publish.")
-        var answer: Bool?
+        let answer = LockedValue<Bool?>(nil)
 
         eventManager.publish(data: Data([0x01]), metadata: metadata) { result in
-            answer = result
+            answer.value = result
             answered.fulfill()
         }
         wait(for: [answered], timeout: 5)
 
-        return answer
+        return answer.value
     }
 
     private static func earlierSession(startingAt start: Date) -> SessionItem {
