@@ -1,0 +1,1 @@
+Temporary marker for verifying that a push to this GitHub test branch mirrors to GitLab and creates a push-triggered CI pipeline.
