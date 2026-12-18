@@ -24,15 +24,22 @@ import XCTest
 @MainActor
 final class WebViewBridgeRequestTests: XCTestCase {
 
-    func testNewPageAsksNativeAtOnce() async throws {
-        let page = try await loadPageWithHeldReplies()
+    func testNewPageReplacesBakedSessionWhenNativeHasNoSession() async throws {
+        let bakedMetadata = Data("baked-metadata".utf8).base64EncodedString()
+        let page = try await loadPageWithHeldReplies(sessionMetadata: bakedMetadata)
 
         let requests = await waitForRequests(1, from: page.handler)
         XCTAssertEqual(requests, 1)
-        page.handler.reply(0, sessionId: "native-session")
+        let baked = try await synchronousSessionId(in: page.webView)
+        XCTAssertEqual(baked, "baked-session")
+        let metadata = try await page.webView.evaluateJavaScript("window.SplunkRumNative.nativeSessionMetadata")
+        XCTAssertEqual(metadata as? String, bakedMetadata)
 
-        let synchronous = try await waitForValue("native-session") { try await self.synchronousSessionId(in: page.webView) }
-        XCTAssertEqual(synchronous, "native-session")
+        page.handler.reply(0, sessionId: "")
+        let synchronous = try await waitForValue("") { try await self.synchronousSessionId(in: page.webView) }
+        XCTAssertEqual(synchronous, "")
+        let missingMetadata = try await page.webView.evaluateJavaScript("window.SplunkRumNative.nativeSessionMetadata === null")
+        XCTAssertEqual(missingMetadata as? Bool, true)
     }
 
     func testReplyOlderThanPushIsIgnored() async throws {
@@ -101,7 +108,7 @@ final class WebViewBridgeRequestTests: XCTestCase {
     }
 
     /// Loads a page whose bridge sends its requests to a handler that holds the replies.
-    private func loadPageWithHeldReplies() async throws -> HeldReplyPage {
+    private func loadPageWithHeldReplies(sessionMetadata: String? = nil) async throws -> HeldReplyPage {
         let webView = makeWindowedWebView()
         let navigation = NavigationWaiter()
         webView.navigationDelegate = navigation
@@ -112,7 +119,11 @@ final class WebViewBridgeRequestTests: XCTestCase {
             controller.removeAllScriptMessageHandlers()
         }
         let source = try XCTUnwrap(
-            WebViewBridgeScript.generate(sessionId: "baked-session", sessionMetadata: nil, handlerName: HeldReplyHandler.name)
+            WebViewBridgeScript.generate(
+                sessionId: "baked-session",
+                sessionMetadata: sessionMetadata,
+                handlerName: HeldReplyHandler.name
+            )
         )
         controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         try await navigation.load("<html><body>held replies</body></html>", in: webView)
