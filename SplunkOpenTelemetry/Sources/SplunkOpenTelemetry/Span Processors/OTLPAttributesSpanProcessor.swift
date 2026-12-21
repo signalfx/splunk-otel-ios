@@ -51,12 +51,11 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
         self.init(with: runtimeAttributes, activityTracker: activityTracker, ownsSessionId: false)
     }
 
-    /// Initializes a span processor that can treat `session.id` and `session.previous_id` as set only by the
-    /// runtime attributes.
+    /// Initializes a span processor that can reserve `session.id` and `session.previous_id` for the agent.
     ///
-    /// With `ownsSessionId`, a span started while the runtime attributes lack one of these keys loses any
-    /// value for it that the span already holds, such as one set on the span builder. Pass `true` only
-    /// for an agent's pipeline.
+    /// With `ownsSessionId`, session keys come from runtime attributes or the matched network snapshot.
+    /// Other values set on the builder are removed when the agent has no value. Pass `true` only for an
+    /// agent's pipeline.
     package init(with runtimeAttributes: RuntimeAttributes, activityTracker: ActivityTracker, ownsSessionId: Bool) {
         self.runtimeAttributes = runtimeAttributes
         self.activityTracker = activityTracker
@@ -68,9 +67,31 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
 
     public func onStart(parentContext _: OpenTelemetryApi.SpanContext?, span: any OpenTelemetrySdk.ReadableSpan) {
         let startedSpan = span.toSpanData()
-        activityTracker.trackActivity(at: startedSpan.startTime)
+        let sessionKey = SessionAttributeKeys.sessionId
+        let networkSession: NetworkSpanSessionSnapshot? =
+            if ownsSessionId, span.instrumentationScopeInfo.name == NetworkInstrumentationConstants.instrumentationName {
+                NetworkSpanSessionSnapshot.consume(spanId: span.context.spanId, spanName: span.name, startTime: startedSpan.startTime)
+            }
+            else {
+                nil
+            }
 
-        let attributes = runtimeAttributes.all
+        if networkSession == nil {
+            activityTracker.trackActivity(at: startedSpan.startTime)
+        }
+        else if let sessionId = networkSession?.sessionId {
+            (activityTracker as? any SessionAttributedActivityTracker)?.trackActivity(at: startedSpan.startTime, sessionId: sessionId)
+        }
+
+        var attributes = runtimeAttributes.all
+        if let networkSession {
+            attributes.removeValue(forKey: sessionKey)
+            let capturedId = networkSession.sessionId.map(AttributeValue.string)
+            if startedSpan.attributes[sessionKey] != capturedId {
+                span.setAttribute(key: sessionKey, value: capturedId)
+            }
+        }
+
         inject(attributes: attributes, to: span)
 
         if ownsSessionId {
@@ -78,7 +99,9 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
             // on the span builder, unless the runtime attributes carry the key. Only a key that the span
             // holds is removed, so the usual span start (no such value) writes nothing.
             for key in SessionAttributeKeys.agentOnly where attributes[key] == nil && startedSpan.attributes[key] != nil {
-                span.setAttribute(key: key, value: nil)
+                if key != sessionKey || networkSession == nil {
+                    span.setAttribute(key: key, value: nil)
+                }
             }
         }
     }

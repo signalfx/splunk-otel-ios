@@ -67,21 +67,38 @@ func startHttpSpan(request: URLRequest?) -> Span? {
         return nil
     }
 
+    let sharedState = manager.getModule()?.sharedState
     let tracer = OpenTelemetry.instance
         .tracerProvider
         .get(
             instrumentationName: NetworkInstrumentationConstants.instrumentationName,
-            instrumentationVersion: manager.getModule()?.sharedState?.agentVersion
+            instrumentationVersion: sharedState?.agentVersion
         )
 
-    let span = tracer.spanBuilder(spanName: NetworkInstrumentationConstants.httpSpanNamePrefix + method)
-        .setStartTime(time: Date())
-        .startSpan()
-
+    let span = startNetworkSpan(tracer: tracer, method: method, sharedState: sharedState)
     addDataToSpan(url: url, method: method, length: length, span: span)
     addCapturedRequestHeaders(from: request, to: span)
 
     return span
+}
+
+private func startNetworkSpan(tracer: any Tracer, method: String, sharedState: (any AgentSharedState)?) -> Span {
+    let spanName = NetworkInstrumentationConstants.httpSpanNamePrefix + method
+    let spanBuilder = tracer.spanBuilder(spanName: spanName)
+    let startTime = Date()
+    spanBuilder.setStartTime(time: startTime)
+
+    let snapshot = sharedState.map {
+        NetworkSpanSessionSnapshot(sessionId: $0.currentSessionId, spanName: spanName, startTime: startTime)
+    }
+    // Samplers and standalone providers also see a present ID on the builder.
+    if let sessionID = snapshot?.sessionId {
+        spanBuilder.setAttribute(key: NetworkSpanAttributeKeys.sessionId, value: sessionID)
+    }
+
+    return NetworkSpanSessionSnapshot.withValue(snapshot) {
+        spanBuilder.startSpan()
+    }
 }
 
 /// Ends an HTTP span for a completed URL session task or an instrumentation timeout.
@@ -211,11 +228,6 @@ func addDataToSpan(url: URL, method: String, length: Int, span: Span) {
     }
 
     span.clearAndSetAttribute(key: SemanticConventions.Url.full, value: url.absoluteString)
-
-    if let sharedState = NetworkInstrumentationManager.shared.getModule()?.sharedState {
-        let sessionID: String = sharedState.sessionId
-        span.clearAndSetAttribute(key: NetworkSpanAttributeKeys.sessionId, value: sessionID)
-    }
 }
 
 /// Adds configured request headers as span attributes.
