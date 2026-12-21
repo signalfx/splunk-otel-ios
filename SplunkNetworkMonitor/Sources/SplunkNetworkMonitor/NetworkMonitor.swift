@@ -172,11 +172,19 @@ public class NetworkMonitor {
     }
 
     /// Requests a stop and returns before the monitor processes it.
+    ///
+    /// Pending network status callbacks may run after this method returns.
+    /// Use ``stopDetectionWithCompletion(_:)`` when you need to wait until
+    /// callbacks from the stopped detection run have finished.
     public func stopDetection() {
         stopDetectionWithCompletion {}
     }
 
     /// Requests a stop and calls the completion after the current detection run ends.
+    ///
+    /// The completion runs after all pending status change callbacks have finished.
+    /// Any objects captured as unowned by the status change handler should be
+    /// kept alive until the completion runs.
     ///
     /// - Parameter completion: Called on the monitor queue after provider cancellation,
     ///   or when the stop request is processed if detection is already stopped.
