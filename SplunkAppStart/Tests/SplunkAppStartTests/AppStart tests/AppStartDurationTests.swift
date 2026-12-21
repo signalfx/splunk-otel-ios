@@ -52,14 +52,15 @@ extension AppStartTests {
 
     func testThirteenHourForegroundLaunchIsSuppressed() {
         let processStart = Date(timeIntervalSinceReferenceDate: 1_500)
+        let didBecomeActive = processStart.addingTimeInterval(13 * 60 * 60)
         let (appStart, destination) = configuredAppStart(processStart: processStart)
 
         appStart.track(
             initialLifecycle: AppStartLifecycleSnapshot(
                 launchOrigin: .foreground,
-                didFinishLaunching: processStart.addingTimeInterval(1),
+                didFinishLaunching: didBecomeActive.addingTimeInterval(-0.2),
                 willEnterForeground: nil,
-                didBecomeActive: processStart.addingTimeInterval(13 * 60 * 60)
+                didBecomeActive: didBecomeActive
             )
         )
 

@@ -27,80 +27,20 @@ extension AppStartReducerTests {
         XCTAssertEqual(AppStartReducer.maximumAppStartDuration, 10)
     }
 
-    func testColdStartJustBelowMaximumDurationIsEmitted() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 19_000)
-        let result = AppStartReducer.reduce(
-            state: durationInitialState(
-                processStart: processStart,
-                launchOrigin: .foreground
-            ),
-            event: .didBecomeActive(
-                processStart.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration - 0.001
-                )
-            )
-        )
-
-        guard case let .send(span) = result.action else {
-            XCTFail("Expected a cold AppStart below the maximum duration.")
-            return
-        }
-
-        XCTAssertEqual(span.type, .cold)
-        XCTAssertLessThan(
-            span.end.timeIntervalSince(span.start),
-            AppStartReducer.maximumAppStartDuration
-        )
+    func testDurationAtAndAroundMaximum() {
+        checkDurationBoundaries([
+            (duration: 9.999, suppression: nil),
+            (duration: 10, suppression: nil),
+            (duration: 10.001, suppression: .maxDurationExceeded)
+        ])
     }
 
-    func testColdStartAtMaximumDurationIsEmitted() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 19_100)
-        let result = AppStartReducer.reduce(
-            state: durationInitialState(
-                processStart: processStart,
-                launchOrigin: .foreground
-            ),
-            event: .didBecomeActive(
-                processStart.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration
-                )
-            )
-        )
-
-        guard case let .send(span) = result.action else {
-            XCTFail("Expected a cold AppStart at the maximum duration.")
-            return
-        }
-
-        XCTAssertEqual(span.type, .cold)
-        XCTAssertEqual(
-            span.end.timeIntervalSince(span.start),
-            AppStartReducer.maximumAppStartDuration
-        )
-    }
-
-    func testColdStartCannotExceedMaximumDuration() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 19_200)
-        let result = AppStartReducer.reduce(
-            state: durationInitialState(
-                processStart: processStart,
-                launchOrigin: .foreground
-            ),
-            event: .didBecomeActive(
-                processStart.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration + 0.001
-                )
-            )
-        )
-
-        XCTAssertEqual(
-            result.state,
-            .active(.suppressed(.maxDurationExceeded))
-        )
-        guard case .suppress(.maxDurationExceeded) = result.action else {
-            XCTFail("Expected an overlong cold AppStart to be suppressed.")
-            return
-        }
+    func testDurationAtAndAroundZero() {
+        checkDurationBoundaries([
+            (duration: -0.001, suppression: .invalidTimestampOrder),
+            (duration: 0, suppression: nil),
+            (duration: 0.001, suppression: nil)
+        ])
     }
 
     func testLongBackgroundResidenceIsExcludedFromWarmDuration() {
@@ -135,170 +75,6 @@ extension AppStartReducerTests {
             span.end.timeIntervalSince(span.start),
             0.25,
             accuracy: 0.000001
-        )
-    }
-
-    func testWarmStartAtMaximumDurationIsEmitted() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 20_500)
-        let foreground = processStart.addingTimeInterval(13 * 60 * 60)
-        var state = durationInitialState(
-            processStart: processStart,
-            launchOrigin: .background
-        )
-
-        state =
-            AppStartReducer.reduce(
-                state: state,
-                event: .willEnterForeground(foreground)
-            )
-            .state
-        let result = AppStartReducer.reduce(
-            state: state,
-            event: .didBecomeActive(
-                foreground.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration
-                )
-            )
-        )
-
-        guard case let .send(span) = result.action else {
-            XCTFail("Expected a warm AppStart at the maximum duration.")
-            return
-        }
-
-        XCTAssertEqual(span.type, .warm)
-        XCTAssertEqual(
-            span.end.timeIntervalSince(span.start),
-            AppStartReducer.maximumAppStartDuration
-        )
-    }
-
-    func testWarmStartCannotExceedMaximumDuration() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 21_000)
-        let foreground = processStart.addingTimeInterval(13 * 60 * 60)
-        var state = durationInitialState(
-            processStart: processStart,
-            launchOrigin: .background
-        )
-
-        state =
-            AppStartReducer.reduce(
-                state: state,
-                event: .willEnterForeground(foreground)
-            )
-            .state
-        let result = AppStartReducer.reduce(
-            state: state,
-            event: .didBecomeActive(
-                foreground.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration + 0.001
-                )
-            )
-        )
-
-        XCTAssertEqual(
-            result.state,
-            .active(.suppressed(.maxDurationExceeded))
-        )
-        guard case .suppress(.maxDurationExceeded) = result.action else {
-            XCTFail("Expected an overlong warm AppStart to be suppressed.")
-            return
-        }
-    }
-
-    func testForegroundResumedStartAtMaximumDurationIsEmitted() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 21_250)
-        let foreground = processStart.addingTimeInterval(13 * 60 * 60)
-        var state = durationInitialState(
-            processStart: processStart,
-            launchOrigin: .foregroundResumed
-        )
-
-        state =
-            AppStartReducer.reduce(
-                state: state,
-                event: .willEnterForeground(foreground)
-            )
-            .state
-        let result = AppStartReducer.reduce(
-            state: state,
-            event: .didBecomeActive(
-                foreground.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration
-                )
-            )
-        )
-
-        guard case let .send(span) = result.action else {
-            XCTFail("Expected a resumed AppStart at the maximum duration.")
-            return
-        }
-
-        XCTAssertEqual(span.type, .warm)
-        XCTAssertEqual(
-            span.end.timeIntervalSince(span.start),
-            AppStartReducer.maximumAppStartDuration
-        )
-    }
-
-    func testForegroundResumedStartCannotExceedMaximumDuration() {
-        let processStart = Date(timeIntervalSinceReferenceDate: 21_500)
-        let foreground = processStart.addingTimeInterval(13 * 60 * 60)
-        var state = durationInitialState(
-            processStart: processStart,
-            launchOrigin: .foregroundResumed
-        )
-
-        state =
-            AppStartReducer.reduce(
-                state: state,
-                event: .willEnterForeground(foreground)
-            )
-            .state
-        let result = AppStartReducer.reduce(
-            state: state,
-            event: .didBecomeActive(
-                foreground.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration + 0.001
-                )
-            )
-        )
-
-        XCTAssertEqual(
-            result.state,
-            .active(.suppressed(.maxDurationExceeded))
-        )
-        guard case .suppress(.maxDurationExceeded) = result.action else {
-            XCTFail("Expected an overlong resumed AppStart to be suppressed.")
-            return
-        }
-    }
-
-    func testHotStartAtMaximumDurationIsEmitted() {
-        let foreground = Date(timeIntervalSinceReferenceDate: 21_750)
-        let foregrounding = AppStartReducer.reduce(
-            state: .background(.emitted),
-            event: .willEnterForeground(foreground)
-        )
-        let result = AppStartReducer.reduce(
-            state: foregrounding.state,
-            event: .didBecomeActive(
-                foreground.addingTimeInterval(
-                    AppStartReducer.maximumAppStartDuration
-                )
-            )
-        )
-
-        guard case let .send(span) = result.action else {
-            XCTFail("Expected a hot AppStart at the maximum duration.")
-            return
-        }
-
-        XCTAssertEqual(result.state, .active(.emitted))
-        XCTAssertEqual(span.type, .hot)
-        XCTAssertEqual(
-            span.end.timeIntervalSince(span.start),
-            AppStartReducer.maximumAppStartDuration
         )
     }
 
@@ -372,6 +148,84 @@ extension AppStartReducerTests {
             accuracy: 0.000001
         )
     }
+
+    // MARK: - Boundary scenarios
+
+    /// Exercises the actual classification paths using synthetic event timestamps.
+    private func checkDurationBoundaries(_ boundaries: [(duration: TimeInterval, suppression: AppStartSuppressionReason?)]) {
+        let processStart = Date(timeIntervalSinceReferenceDate: 19_000)
+        let foreground = processStart.addingTimeInterval(13 * 60 * 60)
+        let origins: [AppStartReducer.LaunchOrigin] = [.background, .foregroundResumed, .prewarmed]
+        let warmScenarios = origins.map { origin in
+            let state = durationInitialState(processStart: processStart, launchOrigin: origin)
+            return DurationScenario(
+                label: String(describing: origin),
+                state: AppStartReducer.reduce(state: state, event: .willEnterForeground(foreground)).state,
+                type: .warm,
+                start: foreground
+            )
+        }
+        let coldAndHotScenarios = [
+            DurationScenario(
+                label: "foreground launch",
+                state: durationInitialState(processStart: processStart, launchOrigin: .foreground),
+                type: .cold,
+                start: processStart
+            ),
+            DurationScenario(
+                label: "subsequent foreground",
+                state: AppStartReducer.reduce(state: .background(.emitted), event: .willEnterForeground(foreground)).state,
+                type: .hot,
+                start: foreground
+            )
+        ]
+
+        for scenario in coldAndHotScenarios + warmScenarios {
+            for boundary in boundaries {
+                checkDuration(scenario, duration: boundary.duration, suppression: boundary.suppression)
+            }
+        }
+    }
+
+    private func checkDuration(
+        _ scenario: DurationScenario,
+        duration: TimeInterval,
+        suppression: AppStartSuppressionReason?
+    ) {
+        let end = scenario.start.addingTimeInterval(duration)
+        let label = "\(scenario.label), duration \(duration)"
+        let result = AppStartReducer.reduce(state: scenario.state, event: .didBecomeActive(end))
+
+        if let suppression {
+            guard case let .suppress(reason) = result.action else {
+                XCTFail("Expected suppression for \(label)")
+                return
+            }
+
+            XCTAssertEqual(reason, suppression, label)
+            let expectedResolution: AppStartReducer.Resolution = scenario.type == .hot ? .emitted : .suppressed(suppression)
+            XCTAssertEqual(result.state, .active(expectedResolution), label)
+            return
+        }
+
+        guard case let .send(span) = result.action else {
+            XCTFail("Expected AppStart for \(label)")
+            return
+        }
+
+        XCTAssertEqual(result.state, .active(.emitted), label)
+        XCTAssertEqual(span.type, scenario.type, label)
+        XCTAssertEqual(span.start, scenario.start, label)
+        XCTAssertEqual(span.end, end, label)
+        XCTAssertEqual(span.end.timeIntervalSince(span.start), duration, accuracy: 0.000001, label)
+    }
+}
+
+private struct DurationScenario {
+    let label: String
+    let state: AppStartReducer.State
+    let type: AppStartType
+    let start: Date
 }
 
 private func durationInitialState(

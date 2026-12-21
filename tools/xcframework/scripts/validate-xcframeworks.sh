@@ -293,6 +293,11 @@ validate_crash_reporter_resources() {
         check_fail "Slice ${slice_name}: module map does not use SplunkCrashReporter umbrella header"
     fi
 
+    # Xcode's versioned Catalyst frameworks expose the manifest under Resources.
+    if [[ "${slice_name}" == *-maccatalyst && ! -f "${privacy_manifest}" ]]; then
+        privacy_manifest="${framework_path}/Resources/PrivacyInfo.xcprivacy"
+    fi
+
     if [[ -f "${privacy_manifest}" ]] && plutil -lint "${privacy_manifest}" >/dev/null; then
         check_pass "Slice ${slice_name}: crash reporter privacy manifest present and valid"
     else
