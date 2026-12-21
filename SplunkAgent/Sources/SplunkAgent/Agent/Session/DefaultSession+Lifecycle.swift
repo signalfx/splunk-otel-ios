@@ -24,34 +24,103 @@ import Foundation
 
 extension DefaultSession {
 
+    // MARK: - Activation
+
+    /// Starts lifecycle processing after the agent and its event manager are ready.
+    ///
+    /// Calling this method more than once has no effect. In compatibility mode the session is created here.
+    /// In foreground-aware mode ``startRefreshing()`` creates it if the app is active.
+    ///
+    /// With `waitsForInstall`, as `SplunkRum.install` asks, the created session's notifications wait for
+    /// ``releaseInitialSessionNotification()``, and refreshes wait for ``startRefreshing()``. Without it,
+    /// both happen at once.
+    func activate(waitsForInstall: Bool = false) {
+        let screenName = screenNameForSessionStart()
+        let result = synchronized { () -> (isFirstActivation: Bool, created: SessionItem?) in
+            guard !isActivated, !isTerminating, !automaticRefreshStopped else {
+                return (false, nil)
+            }
+
+            isActivated = true
+
+            guard allowBackgroundSessionCreation else {
+                return (true, nil)
+            }
+
+            let created = createSessionLocked(at: clock(), previousSessionId: nil, screenName: screenName)
+            isLaunchCheckPending = true
+
+            if waitsForInstall {
+                resetNotifications.hold(.init(sessionId: created.id, previousSessionId: nil, transition: .created(created.id)))
+            }
+            else {
+                enqueueTransitionLocked(.created(created.id))
+            }
+
+            return (true, created)
+        }
+
+        guard result.isFirstActivation else {
+            return
+        }
+
+        if result.created != nil {
+            saveSessions()
+            startTimeoutIfActivatedInBackground()
+
+            if !waitsForInstall {
+                resetNotifications.postQueuedOnMainThread()
+            }
+        }
+
+        if !waitsForInstall {
+            startRefreshing()
+        }
+    }
+
+
     // MARK: - Session refreshes
 
-    /// Starts refreshing the session: the first check and the next deadline.
+    /// Starts the session's refreshes: rotations, expiries, deadline calls and creations at activation.
     ///
     /// `SplunkRum.install` calls this method after it has set `SplunkRum.shared` and released the first
-    /// session's did-reset notification. Until then nothing rotates the session, so the first did-reset is
+    /// session's notifications. Until then nothing rotates or ends the session, so the first did-reset is
     /// posted first, and an observer of any did-reset can read the installed agent. The lifecycle
-    /// observers exist from `init`; before this call they only record a background entry and a
-    /// foreground entry, and this method handles a recorded foreground entry. Later calls do nothing.
+    /// observers exist from `init`; before this call they only record a background entry, a foreground entry
+    /// or an activation.
+    ///
+    /// In foreground-aware mode the session is created here if the app is active, or became active since
+    /// activation; from another thread, on the main queue. Calls before ``activate(waitsForInstall:)`` and
+    /// later calls do nothing.
     func startRefreshing() {
-        let started = accessQueue.sync {
-            guard !isRefreshing, !automaticRefreshStopped else {
+        let started = synchronized {
+            guard isActivated, !isRefreshing, !isTerminating, !automaticRefreshStopped else {
                 return false
             }
 
             isRefreshing = true
-            if let backgroundDurationBeforeRefreshing {
-                hasPendingBackgroundTimeout = backgroundDurationBeforeRefreshing > sessionTimeout
-                self.backgroundDurationBeforeRefreshing = nil
-            }
-
             scheduleDeadlineLocked()
             return true
         }
 
-        if started {
-            refreshSession()
+        guard started else {
+            return
         }
+
+        refreshSession()
+
+        guard !allowBackgroundSessionCreation else {
+            return
+        }
+
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.createSessionForActivationIfNeeded(requireActive: true)
+            }
+            return
+        }
+
+        createSessionForActivationIfNeeded(requireActive: true)
     }
 
 
@@ -69,24 +138,22 @@ extension DefaultSession {
                 self?.applicationDidEnterBackground()
             }
 
-            // Transitioning an application to the foreground
+            // Returning from the background, before the application becomes active
             let foregroundObserver = notificationCenter.addObserver(
                 forName: UIApplication.willEnterForegroundNotification,
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.returnFromBackground(inferredBackgroundLaunch: true)
+                self?.applicationWillEnterForeground()
             }
 
-            // The application is active. The foreground entry before it has usually cleared the
-            // background mark already; this also clears a mark set during a launch whose foreground
-            // entry was not observed.
+            // The application is active and can represent a user-visible session.
             let activeObserver = notificationCenter.addObserver(
                 forName: UIApplication.didBecomeActiveNotification,
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                self?.returnFromBackground(inferredBackgroundLaunch: false)
+                self?.applicationDidBecomeActive()
             }
 
             // The application is being terminated
@@ -95,9 +162,7 @@ extension DefaultSession {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-
-                // We need to end current session
-                self?.endSession()
+                self?.applicationWillTerminate()
             }
 
             lifecycleObservers += [backgroundObserver, foregroundObserver, activeObserver, terminationObserver]
@@ -108,14 +173,17 @@ extension DefaultSession {
 
     // MARK: - Lifecycle handlers
 
-    /// Marks the time of the background entry, before ``startRefreshing()`` too.
-    ///
-    /// An installation off the main thread can finish after the user has left the app; the mark lets
-    /// the first refresh or the next foreground entry see how long the session stayed in the background.
     func applicationDidEnterBackground() {
-        let timestamp = Date()
+        let timestamp = clock()
 
-        accessQueue.sync {
+        synchronized {
+            observedActiveBeforeActivation = false
+            pendingActivationAfterReset = false
+
+            // Only the first background entry of an interval fixes the deadline. UIKit can post this
+            // more than once, and background work can keep running afterwards; neither may extend
+            // the grace period. An entry before activation counts too: an installation off the main
+            // thread can finish after the user has left the app.
             guard enterBackground == nil || hasProvisionalBackgroundEntry else {
                 return
             }
@@ -125,60 +193,96 @@ extension DefaultSession {
         }
     }
 
-    /// Rotates a session that stayed in the background for too long, at a foreground entry or an activation.
+    /// Closes a session whose grace period expired while the process was suspended.
     ///
-    /// A foreground entry can end a background launch before its initial state check runs.
-    /// Activation can also follow a foreground interruption, so it only ends an existing stay.
-    private func returnFromBackground(inferredBackgroundLaunch: Bool) {
-        let timestamp = Date()
-        settleLaunchCheck(inBackground: inferredBackgroundLaunch)
+    /// In compatibility mode the expired session is rotated instead. Before ``startRefreshing()`` the entry
+    /// is only recorded, and that method handles it.
+    func applicationWillEnterForeground() {
+        handleForegroundEntry(inferredBackgroundLaunch: true)
+    }
 
-        let shouldRefresh = accessQueue.sync {
-            guard let enterBackground else {
+    func applicationDidBecomeActive() {
+        let wasActivated = synchronized { () -> Bool in
+            guard isActivated else {
+                observedActiveBeforeActivation = true
                 return false
             }
 
-            let duration = timestamp.timeIntervalSince(enterBackground)
-            if isRefreshing {
-                hasPendingBackgroundTimeout = hasPendingBackgroundTimeout || duration > sessionTimeout
-            }
-            else {
-                backgroundDurationBeforeRefreshing = max(backgroundDurationBeforeRefreshing ?? duration, duration)
+            return true
+        }
+
+        guard wasActivated else {
+            return
+        }
+
+        handleForegroundEntry(inferredBackgroundLaunch: false)
+        createSessionForActivationIfNeeded()
+    }
+
+    /// Records the completed background interval before a refresh can invoke application observers.
+    private func handleForegroundEntry(inferredBackgroundLaunch: Bool) {
+        settleLaunchCheck(inBackground: inferredBackgroundLaunch)
+        let timestamp = clock()
+        synchronized {
+            guard enterBackground != nil else {
+                return
             }
 
-            self.enterBackground = nil
+            if let currentSession, pendingForegroundExpiry == nil {
+                let limits = sessionLimits
+                let backgroundExpired = isInBackgroundTooLongLocked(at: timestamp, timeout: limits.timeout)
+                if backgroundExpired || isSessionTooLongLocked(at: timestamp, limit: limits.maxLength) {
+                    pendingForegroundExpiry = ForegroundExpiry(
+                        end: expiryEndLocked(of: currentSession, at: timestamp, limits: limits),
+                        wasBackgroundTimeout: backgroundExpired
+                    )
+                }
+            }
+
+            enterBackground = nil
             scheduleDeadlineLocked()
-            return isRefreshing
         }
 
-        if shouldRefresh {
-            refreshSession()
+        refreshSession()
+    }
+
+    func applicationWillTerminate() {
+        let timestamp = clock()
+
+        synchronized {
+            isTerminating = true
+            pendingActivationAfterReset = false
+            closeCurrentSessionForTerminationLocked(at: timestamp)
+            // Discard an installation notice before persistence can block.
+            dropInitialSessionNotification()
         }
+        saveSessions()
     }
 
 
-    // MARK: - Installation in the background
+    // MARK: - Activation in the background
 
-    /// Starts the background timeout of the session created at installation if the app is in the background.
+    /// Starts the background timeout of the session that activation created, if the app is in the background.
     ///
-    /// `SplunkRum.install(with:)` calls it once, after it has linked the session to the agent and set
-    /// `SplunkRum.shared`, so a refresh that a mark leads to finds the installed agent and its configuration.
+    /// ``activate(waitsForInstall:)`` calls it once, after it creates the session in compatibility mode. A mark
+    /// can lead to a rotation only after ``startRefreshing()``, when `SplunkRum.shared` is set. Only a session
+    /// created at activation, with `allowBackgroundSessionCreation` set to `true`, can be in the background;
+    /// with `false` the method does nothing.
     ///
     /// In a scene app, SwiftUI included, UIKit posts no `didEnterBackgroundNotification` for a launch into
-    /// the background, so the timeout counts from the start of the session. An app without scenes gets a
-    /// background entry after such a launch, and its notification marks the session again.
+    /// the background, so the timeout counts from the start of the session.
     ///
     /// The state is known only on the main thread, once the application object exists. When it is unknown
     /// here, as in a SwiftUI `App.init`, which runs before that object exists, or off the main thread, it is
     /// read again on the main thread: at `didFinishLaunchingNotification` and on the main queue. The first of
-    /// these reads that knows the state decides; the other does nothing. An earlier foreground entry
-    /// settles the check as a background launch. An earlier activation settles it without adding a mark.
+    /// these reads that knows the state decides; the other does nothing. If UIKit posts first, a foreground
+    /// entry implies a background launch. Activation alone can follow a foreground interruption.
     ///
     /// In scene and SwiftUI apps the state is `.background` during a foreground launch too; the foreground
     /// entry or the activation that follows clears the mark.
-    func startTimeoutIfInstalledInBackground() {
+    func startTimeoutIfActivatedInBackground() {
         #if os(iOS) || os(tvOS) || os(visionOS)
-            guard accessQueue.sync(execute: { isLaunchCheckPending }) else {
+            guard synchronized({ isLaunchCheckPending }) else {
                 return
             }
 
@@ -209,18 +313,15 @@ extension DefaultSession {
         #endif
     }
 
-    /// Settles the initial launch check once.
-    ///
-    /// Foreground notifications can arrive before the installer reads UIKit. A real background
-    /// entry takes precedence over the session start.
+    /// Settles the current compatibility-mode launch check once.
     private func settleLaunchCheck(inBackground: Bool) {
-        accessQueue.sync {
+        synchronized {
             guard isLaunchCheckPending else {
                 return
             }
 
             isLaunchCheckPending = false
-            guard inBackground, enterBackground == nil else {
+            guard inBackground, let currentSession, enterBackground == nil else {
                 return
             }
 
@@ -229,84 +330,4 @@ extension DefaultSession {
             scheduleDeadlineLocked()
         }
     }
-
-
-    // MARK: - Application activity
-
-    /// Reads the application state.
-    ///
-    /// `.unknown` off the main thread, where UIKit must not be read, and before the application object
-    /// exists, as in a SwiftUI `App.init`.
-    static func currentApplicationActivity() -> ApplicationActivity {
-        #if os(iOS) || os(tvOS) || os(visionOS)
-            applicationActivity(
-                onMainThread: Thread.isMainThread,
-                sharedApplication: createdSharedApplication
-            )
-        #else
-            .active
-        #endif
-    }
-
-    #if os(iOS) || os(tvOS) || os(visionOS)
-
-        /// Maps the state of `sharedApplication()`, which is called only when `onMainThread` is `true`.
-        static func applicationActivity(
-            onMainThread: Bool,
-            sharedApplication: () -> UIApplication?
-        ) -> ApplicationActivity {
-            guard onMainThread else {
-                return .unknown
-            }
-
-            return applicationActivity(of: sharedApplication())
-        }
-
-        /// Maps the state of `application`; no application object yet is `.unknown`.
-        ///
-        /// Call it on the main thread.
-        static func applicationActivity(of application: UIApplication?) -> ApplicationActivity {
-            guard let application else {
-                return .unknown
-            }
-
-            return applicationActivity(of: application.applicationState)
-        }
-
-        /// Maps an application state; a state that UIKit adds later is `.unknown`.
-        static func applicationActivity(of state: UIApplication.State) -> ApplicationActivity {
-            switch state {
-            case .active:
-                return .active
-
-            case .inactive:
-                return .inactive
-
-            case .background:
-                return .background
-
-            @unknown default:
-                return .unknown
-            }
-        }
-
-        /// The shared application, or `nil` before `UIApplicationMain` creates it.
-        ///
-        /// A SwiftUI `App.init` runs before then. `UIApplication.shared` is imported as non-optional,
-        /// and its state read through `nil` is `0`, which is `.active`. Sending the selector through
-        /// the Objective-C runtime keeps `nil` as `nil`.
-        private static func createdSharedApplication() -> UIApplication? {
-            let applicationClass: AnyObject = UIApplication.self
-            let selector = #selector(getter: UIApplication.shared)
-
-            // Sending a selector that the class does not answer would raise, so report no application.
-            guard applicationClass.responds(to: selector) else {
-                return nil
-            }
-
-            return applicationClass.perform(selector)?
-                .takeUnretainedValue() as? UIApplication
-        }
-
-    #endif
 }

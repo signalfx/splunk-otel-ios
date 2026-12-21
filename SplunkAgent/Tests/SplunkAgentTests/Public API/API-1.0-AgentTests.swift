@@ -121,6 +121,19 @@ final class API10AgentTests: XCTestCase {
         XCTAssertEqual(resource.attributes["app.previous_version"], .string("5.2.0"))
     }
 
+    /// Installation creates the session in compatibility mode, as earlier versions did.
+    func testInstallCreatesTheSessionInCompatibilityMode() throws {
+        // The agent does not run on every platform (see `expectedAgentStatus()`).
+        try XCTSkipUnless(PlatformSupport.current.scope == .full)
+
+        let installedAgent = try SplunkRum.install(with: ConfigurationTestBuilder.buildDefault())
+        agent = installedAgent
+
+        let session = try XCTUnwrap(installedAgent.currentSession as? DefaultSession)
+        XCTAssertTrue(session.allowBackgroundSessionCreation)
+        XCTAssertNotNil(session.currentSessionId)
+    }
+
     // MARK: - Private methods
 
     private func expectedAgentStatus() -> SplunkAgent.Status {

@@ -48,9 +48,12 @@ extension Session {
     /// The returned value can be used to transfer a session from one agent to another.
     /// The format is opaque to the hosting application.
     ///
-    /// Returns `nil` if the metadata cannot be serialized.
+    /// Returns `nil` when there is no current session or if the metadata cannot be serialized.
     public var metadata: String? {
-        let session = owner.currentSession
+        guard let snapshot = owner.currentSession.currentSessionSnapshot else {
+            return nil
+        }
+
         let user = owner.currentUser
 
         let anonymousUserId: String?
@@ -63,10 +66,10 @@ extension Session {
         }
 
         let sessionMetadata = SessionMetadata(
-            sessionId: session.currentSessionId,
+            sessionId: snapshot.session.id,
             anonymousUserId: anonymousUserId,
-            sessionStart: Int64(session.currentSessionStart.timeIntervalSince1970 * 1_000),
-            sessionLastActivity: Int64(session.currentSessionLastActivity.timeIntervalSince1970 * 1_000)
+            sessionStart: Int64(snapshot.session.start.timeIntervalSince1970 * 1_000),
+            sessionLastActivity: Int64(snapshot.lastActivity.timeIntervalSince1970 * 1_000)
         )
 
         do {
@@ -92,11 +95,11 @@ extension Session {
     /// The notification `object` is a `String` containing the ID of the closing session.
     /// There is no `userInfo` dictionary.
     ///
-    /// This notification is posted once for each session that is rotated: at the maximum session
+    /// This notification is posted once for each session that expires or rotates: at the maximum session
     /// length, or after the app has stayed in the background for longer than the session timeout.
     /// It is posted while the closing session is still current, so ``SessionState/id`` still returns
     /// the closing ID inside an observer. ``sessionDidResetNotification`` follows when the new session
-    /// is current.
+    /// is current or the expiry has left the agent without a session.
     ///
     /// It is **not** posted when the first session of a process is created or when the app terminates.
     ///
@@ -118,14 +121,18 @@ extension Session {
 
     /// Posted after the current session changes, including when the first session of a process is created.
     ///
-    /// The notification `object` is a `String` containing the ID of the new current session. When the
+    /// The notification `object` is a `String` containing the new current session ID, or `nil` for an
+    /// expiry without a replacement in foreground-aware mode. When the
     /// change has a previous session ID, as listed below, the `userInfo` dictionary contains it, a
     /// `String`, under ``previousSessionIdUserInfoKey``. Otherwise there is no `userInfo` dictionary.
     ///
     /// This notification is posted once for each change:
     ///
     /// - The first session of a process is created during
-    ///   ``SplunkRum/install(with:moduleConfigurations:)``: there is no previous session ID.
+    ///   ``SplunkRum/install(with:moduleConfigurations:)`` in compatibility mode, or when the app
+    ///   becomes active in foreground-aware mode. There is no previous session ID.
+    /// - A session expires without a replacement in foreground-aware mode: the previous session ID
+    ///   is the ID of the ended session and no new session start is posted.
     /// - A session is rotated at the maximum session length: the previous session ID is the ID of
     ///   the rotated session, the value that the new session's `session.start` event carries in
     ///   `session.previous_id` when it is sent.
@@ -162,8 +169,9 @@ extension Session {
 
     /// The `userInfo` key under which ``sessionDidResetNotification`` carries the previous session ID.
     ///
-    /// The value is a `String`: the value that the new session's `session.start` event carries in
-    /// `session.previous_id` when it is sent. The key is `"previousSessionId"`.
+    /// The key is `"previousSessionId"` and its value is a `String`.
+    /// A linked rotation uses the value carried in the new `session.start` event's `session.previous_id`.
+    /// An expiry without a replacement uses the ended session's ID.
     public static let previousSessionIdUserInfoKey = DefaultSession.previousSessionIdUserInfoKey
 }
 

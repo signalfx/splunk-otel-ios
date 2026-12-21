@@ -31,7 +31,7 @@ final class DefaultSharedState: AgentSharedState {
     // MARK: - General state
 
     var sessionId: String {
-        owner.currentSession.currentSessionId
+        owner.currentSession.currentSessionId ?? ""
     }
 
     var sessionMetadata: String? {
