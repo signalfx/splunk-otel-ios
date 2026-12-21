@@ -58,27 +58,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         //            .networkInstrumentation(enabled: true)
         //            .build()
 
-        let agentConfig = AgentConfiguration(
-            endpoint: splunkEndpointFromEnvironment(),
-            appName: "AgentTestApp",
-            deploymentEnvironment: "dev"
-        )
-        .enableDebugLogging(true)
-        .globalAttributes(
-            MutableAttributes(dictionary: [
-                "teststring": .string("value"),
-                "testint": .int(100)
-            ])
-        )
-        .spanInterceptor { spanData in
-            var attributes = spanData.attributes
-            attributes["test_attribute"] = AttributeValue("test_value")
+        let environment = ProcessInfo.processInfo.environment
+        let testTraceEndpoint = environment["AGENT_TEST_TRACE_ENDPOINT"].flatMap { URL(string: $0) }
+        let isWebSocketCheck = environment["AGENT_TEST_WEBSOCKET_ACCEPT_URL"] != nil || environment["AGENT_TEST_WEBSOCKET_REJECT_URL"] != nil
+        let endpointConfig =
+            testTraceEndpoint.map { EndpointConfiguration(trace: $0) }
+            ?? rumEndpointFromEnvironment(environment)
 
-            var modifiedSpan = spanData
-            modifiedSpan.settingAttributes(attributes)
-
-            return modifiedSpan
-        }
+        let agentConfig = makeAgentConfiguration(endpoint: endpointConfig, isWebSocketCheck: isWebSocketCheck, useLocalCollector: testTraceEndpoint != nil)
         let networkConfig = NetworkInstrumentationConfiguration(
             capturedRequestHeaders: ["Accept", "Content-Type", "X-Request-ID"],
             capturedResponseHeaders: ["Content-Type", "X-Request-ID", "Server"]
@@ -91,8 +78,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             )
         }
         catch {
-            // Configuration errors can include the supplied RUM access token.
-            print("Unable to start the Splunk agent. Check the local Run scheme and endpoint configuration.")
+            print("Unable to start the Splunk agent. Check the endpoint in the local Xcode Run scheme.")
         }
 
         #if APPD_SECOND
@@ -103,41 +89,85 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         SplunkRum.shared.navigation.preferences.enableAutomatedTracking = true
 
         // Start session replay
-        SplunkRum.shared.sessionReplay.start()
+        if testTraceEndpoint == nil, !isWebSocketCheck {
+            SplunkRum.shared.sessionReplay.start()
+        }
 
         // API to update Global Attributes
         SplunkRum.shared.globalAttributes.setBool(true, for: "isWorkingHard")
         SplunkRum.shared.globalAttributes[string: "secret"] = "Red bull"
 
+        runWebSocketHandshakeChecks(environment: environment)
+
         return true
     }
 
-    private func splunkEndpointFromEnvironment() -> EndpointConfiguration? {
-        // Set both variables in the local Xcode scheme under Run > Arguments > Environment Variables.
-        let environment = ProcessInfo.processInfo.environment
-        guard
-            let realm = environment["SPLUNK_RUM_REALM"], !realm.isEmpty,
+    private func makeAgentConfiguration(endpoint: EndpointConfiguration?, isWebSocketCheck: Bool, useLocalCollector: Bool) -> AgentConfiguration {
+        AgentConfiguration(
+            endpoint: endpoint,
+            appName: "AgentTestApp",
+            deploymentEnvironment: "dev"
+        )
+        .enableDebugLogging(!useLocalCollector && !isWebSocketCheck)
+        .globalAttributes(
+            MutableAttributes(dictionary: [
+                "teststring": .string("value"),
+                "testint": .int(100)
+            ])
+        )
+        .spanInterceptor { spanData in
+            if isWebSocketCheck, spanData.name == "WebSocket connect" {
+                let sessionID = spanData.attributes["session.id"]?.description ?? "unavailable"
+                let httpStatus = spanData.attributes["http.response.status_code"]?.description ?? "unavailable"
+                NSLog("WebSocket check session=%@ span=%@ status=%@", sessionID, spanData.spanId.hexString, httpStatus)
+            }
+
+            var attributes = spanData.attributes
+            attributes["test_attribute"] = AttributeValue("test_value")
+
+            var modifiedSpan = spanData
+            modifiedSpan.settingAttributes(attributes)
+
+            return modifiedSpan
+        }
+    }
+
+    private func rumEndpointFromEnvironment(_ environment: [String: String]) -> EndpointConfiguration? {
+        guard let realm = environment["SPLUNK_RUM_REALM"], !realm.isEmpty,
             let token = environment["SPLUNK_RUM_ACCESS_TOKEN"], !token.isEmpty
         else {
-            print("Splunk endpoint deferred. Set SPLUNK_RUM_REALM and SPLUNK_RUM_ACCESS_TOKEN in the local Xcode Run scheme.")
             return nil
         }
 
         return EndpointConfiguration(realm: realm, rumAccessToken: token)
     }
 
-    #if APPD_FIRST || APPD_SECOND
-        private func startAppDynamicsIfConfigured() {
-            guard let appKey = ProcessInfo.processInfo.environment["APPDYNAMICS_EUM_APP_KEY"], !appKey.isEmpty else {
-                print("AppDynamics startup skipped. Set APPDYNAMICS_EUM_APP_KEY in the local Xcode Run scheme.")
-                return
+    /// Set these URLs in the local Xcode Run scheme to exercise the two handshake outcomes.
+    private func runWebSocketHandshakeChecks(environment: [String: String]) {
+        let acceptURL = environment["AGENT_TEST_WEBSOCKET_ACCEPT_URL"].flatMap { URL(string: $0) }
+        let rejectURL = environment["AGENT_TEST_WEBSOCKET_REJECT_URL"].flatMap { URL(string: $0) }
+        guard acceptURL != nil || rejectURL != nil else {
+            return
+        }
+
+        let session = URLSession(configuration: .ephemeral, delegate: WebSocketTestSessionDelegate(), delegateQueue: nil)
+        let tracer = OpenTelemetry.instance.tracerProvider.get(instrumentationName: "AgentTestApp")
+        let parent = tracer.spanBuilder(spanName: "AgentTestApp WebSocket test parent")
+        parent.withActiveSpan { _ in
+            if let acceptURL {
+                let task = session.webSocketTask(with: acceptURL, protocols: ["agent-test"])
+                task.delegate = WebSocketTestTaskDelegate()
+                task.resume()
             }
 
-            let configuration = ADEumAgentConfiguration(appKey: appKey)
-            configuration.crashReportingEnabled = false
-            ADEumInstrumentation.initWith(configuration)
+            if let rejectURL {
+                let task = session.webSocketTask(with: URLRequest(url: rejectURL))
+                task.delegate = WebSocketTestTaskDelegate()
+                task.resume()
+            }
         }
-    #endif
+        session.finishTasksAndInvalidate()
+    }
 
     func application(
         _: UIApplication,
@@ -147,5 +177,29 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Called when a new scene session is being created.
         // Use this method to select a configuration to create the new scene with.
         UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+    }
+}
+
+private final class WebSocketTestTaskDelegate: NSObject, URLSessionWebSocketDelegate {
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
+        NSLog("AgentTestApp WebSocket task delegate received didOpen")
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didFinishCollecting _: URLSessionTaskMetrics) {
+        if (task.response as? HTTPURLResponse)?.statusCode == 403 {
+            NSLog("AgentTestApp WebSocket task delegate received rejection metrics")
+        }
+    }
+}
+
+private final class WebSocketTestSessionDelegate: NSObject, URLSessionWebSocketDelegate {
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
+        NSLog("AgentTestApp WebSocket session delegate received didOpen")
+    }
+
+    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if (task.response as? HTTPURLResponse)?.statusCode == 403, error != nil {
+            NSLog("AgentTestApp WebSocket session delegate received rejection completion")
+        }
     }
 }

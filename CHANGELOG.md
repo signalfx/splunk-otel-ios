@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+* When network instrumentation is enabled, the agent now records a `WebSocket connect` span by default for successful and failed handshakes on Foundation `URLSessionWebSocketTask` instances created after agent installation. The span reports the handshake outcome and HTTP status when available. Coverage is limited to Foundation handshakes and excludes WebSocket messages, connection lifetime, Network.framework, and web views. DEMRUM-7466
+
 ### Changed
 
 * Network Monitor detection can now be restarted after it is stopped. Repeated starts while detection is active are ignored, and a restarted monitor treats its first path update as a new baseline instead of reporting it as a network change. Radio changes are deferred until that path baseline is established. Start and stop calls enqueue lifecycle changes and return without waiting for path callbacks. DEMRUM-7375
