@@ -31,11 +31,6 @@ extension LogRecordBuilder {
         // Initialize attribute dictionary
         var otelAttributes: [String: AttributeValue] = [:]
 
-        // Attributes - session ID
-        if let sessionId = event.sessionId {
-            otelAttributes["session.id"] = AttributeValue(sessionId)
-        }
-
         // Attributes - event.domain
         otelAttributes["event.domain"] = AttributeValue(event.domain)
 
@@ -52,12 +47,21 @@ extension LogRecordBuilder {
             }
         }
 
+        // Write the agent's decision separately, after the bounded store receives the payload.
+        // Bulk insertion can evict a key based on the payload dictionary's iteration order.
+        if event.sessionId != nil {
+            otelAttributes.removeValue(forKey: SessionAttributeKeys.sessionId)
+        }
+
         // Start building the builder
         let resultingBuilder = self
 
         // Add attributes
         if !otelAttributes.isEmpty {
             _ = resultingBuilder.setAttributes(otelAttributes)
+        }
+        if let sessionId = event.sessionId {
+            _ = resultingBuilder.setAttributes([SessionAttributeKeys.sessionId: .string(sessionId)])
         }
 
         // Add body

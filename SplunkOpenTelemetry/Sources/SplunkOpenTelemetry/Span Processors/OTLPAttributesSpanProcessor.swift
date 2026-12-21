@@ -83,6 +83,10 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
             (activityTracker as? any SessionAttributedActivityTracker)?.trackActivity(at: startedSpan.startTime, sessionId: sessionId)
         }
 
+        let carriesLogSession =
+            OTLPLogToSpanExporter.selectedSessionId.map {
+                startedSpan.attributes[sessionKey] == .string($0)
+            } ?? false
         var attributes = runtimeAttributes.all
         if let networkSession {
             attributes.removeValue(forKey: sessionKey)
@@ -90,6 +94,9 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
             if startedSpan.attributes[sessionKey] != capturedId {
                 span.setAttribute(key: sessionKey, value: capturedId)
             }
+        }
+        else if carriesLogSession {
+            attributes.removeValue(forKey: sessionKey)
         }
 
         inject(attributes: attributes, to: span)
@@ -99,7 +106,7 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
             // on the span builder, unless the runtime attributes carry the key. Only a key that the span
             // holds is removed, so the usual span start (no such value) writes nothing.
             for key in SessionAttributeKeys.agentOnly where attributes[key] == nil && startedSpan.attributes[key] != nil {
-                if key != sessionKey || networkSession == nil {
+                if key != sessionKey || (networkSession == nil && !carriesLogSession) {
                     span.setAttribute(key: key, value: nil)
                 }
             }

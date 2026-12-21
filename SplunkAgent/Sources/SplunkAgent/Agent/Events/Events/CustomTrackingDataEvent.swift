@@ -35,24 +35,37 @@ struct CustomTrackingDataEvent: AgentEvent {
     var attributes: [String: SplunkCommon.EventAttributeValue]?
     var body: SplunkCommon.EventAttributeValue?
 
-    private let internalLogger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CustomTrackingDataEvent")
+    private let internalLogger: DefaultLogAgent
 
 
     // MARK: - Initialization
 
-    init(metadata: CustomTrackingMetadata, data: CustomTrackingData, sessionId: String?) {
+    /// Creates the event in the session that is current when it is published.
+    ///
+    /// With no current session, `sessionId` is set to `noSessionId`, so the
+    /// event is dropped rather than taking a session created before it is converted to a span.
+    ///
+    /// `logger` is the logger of the event: a test gives one that writes to a log pool of its own, so that it
+    /// reads only its own messages.
+    init(
+        metadata: CustomTrackingMetadata,
+        data: CustomTrackingData,
+        sessionId: String?,
+        logger: DefaultLogAgent = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "CustomTrackingDataEvent")
+    ) {
+        internalLogger = logger
         domain = "data"
         name = data.name
         instrumentationScope = "com.splunk.rum.customtracking"
         component = data.component
-        self.sessionId = sessionId
+        self.sessionId = sessionId ?? Self.noSessionId
         timestamp = metadata.timestamp
         attributes = data.attributes
 
         body = nil
         if sessionId == nil {
-            internalLogger.log(level: .warn) {
-                "sessionId is nil for CustomTrackingDataEvent"
+            internalLogger.log(level: .debug) {
+                "The custom event has no current session, so it is dropped."
             }
         }
     }
