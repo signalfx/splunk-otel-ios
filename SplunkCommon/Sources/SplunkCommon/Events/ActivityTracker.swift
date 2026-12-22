@@ -26,3 +26,11 @@ public protocol ActivityTracker {
     /// - Parameter date: The timestamp of the activity.
     func trackActivity(at date: Date)
 }
+
+
+/// Tracks telemetry against the session that was selected when the signal started.
+package protocol SessionAttributedActivityTracker: ActivityTracker {
+
+    /// Records activity only if the selected session is still current when the update is applied.
+    func trackActivity(at date: Date, sessionId: String)
+}

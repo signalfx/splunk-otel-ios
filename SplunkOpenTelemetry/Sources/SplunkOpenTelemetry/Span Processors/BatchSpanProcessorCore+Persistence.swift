@@ -21,9 +21,11 @@ import OpenTelemetryApi
 extension BatchSpanProcessorCore {
     /// Drains a snapshot to the exporter without waiting for background URLSession activity.
     ///
-    /// The configured exporter reports success only after the batch has been written to disk. This
-    /// operation is therefore suitable for protecting a source payload that must not be deleted
-    /// until the span has a durable copy.
+    /// The configured exporter reports success after it writes the batch to disk. In an agent's
+    /// pipeline, success also covers a span that the session policy dropped, which has no durable
+    /// copy. For a caller that keeps a source payload until success, success means that the span was
+    /// stored, or dropped on purpose by the session policy, the interceptor check or the app's span
+    /// interceptor returning `nil`.
     func persistBufferedSpans(timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
         let boundedTimeout = timeout.isFinite ? max(0, timeout) : 0
         let deadline = Date().addingTimeInterval(boundedTimeout)
@@ -39,6 +41,9 @@ extension BatchSpanProcessorCore {
     }
 
     /// Emits a span on the processor queue and persists a snapshot containing that exact span.
+    ///
+    /// Success means that the span was stored, or dropped on purpose by the session policy, the
+    /// interceptor check or the app's span interceptor returning `nil`.
     func persistSpan(
         emitting emitSpan: @escaping () -> SpanId,
         timeout: TimeInterval,

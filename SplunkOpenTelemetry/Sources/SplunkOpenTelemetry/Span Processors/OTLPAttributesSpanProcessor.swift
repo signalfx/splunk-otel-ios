@@ -27,6 +27,7 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
 
     private unowned let runtimeAttributes: any RuntimeAttributes
     private let activityTracker: ActivityTracker
+    private let ownsSessionId: Bool
 
 
     // MARK: - SpanProcessor settings
@@ -46,17 +47,72 @@ public class OTLPAttributesSpanProcessor: SpanProcessor {
     ///
     /// - Note: The processor itself does not own the object with runtime attributes.
     ///         So, ensuring its existence outside this span processor is always necessary.
-    public init(with runtimeAttributes: RuntimeAttributes, activityTracker: ActivityTracker) {
+    public convenience init(with runtimeAttributes: RuntimeAttributes, activityTracker: ActivityTracker) {
+        self.init(with: runtimeAttributes, activityTracker: activityTracker, ownsSessionId: false)
+    }
+
+    /// Initializes a span processor that can reserve `session.id` and `session.previous_id` for the agent.
+    ///
+    /// With `ownsSessionId`, session keys come from runtime attributes or the matched network snapshot.
+    /// Other values set on the builder are removed when the agent has no value. Pass `true` only for an
+    /// agent's pipeline.
+    package init(with runtimeAttributes: RuntimeAttributes, activityTracker: ActivityTracker, ownsSessionId: Bool) {
         self.runtimeAttributes = runtimeAttributes
         self.activityTracker = activityTracker
+        self.ownsSessionId = ownsSessionId
     }
 
 
     // MARK: - SpanProcessor methods
 
     public func onStart(parentContext _: OpenTelemetryApi.SpanContext?, span: any OpenTelemetrySdk.ReadableSpan) {
-        activityTracker.trackActivity(at: span.toSpanData().startTime)
-        inject(attributes: runtimeAttributes.all, to: span)
+        let startedSpan = span.toSpanData()
+        let sessionKey = SessionAttributeKeys.sessionId
+        let networkSession: NetworkSpanSessionSnapshot? =
+            if ownsSessionId, span.instrumentationScopeInfo.name == NetworkInstrumentationConstants.instrumentationName {
+                NetworkSpanSessionSnapshot.consume(spanId: span.context.spanId, spanName: span.name, startTime: startedSpan.startTime)
+            }
+            else {
+                nil
+            }
+
+        let selectedLogSessionId = OTLPLogToSpanExporter.selectedSessionId.flatMap { id in
+            startedSpan.attributes[sessionKey] == .string(id) ? id : nil
+        }
+        let activitySessionId = networkSession == nil ? selectedLogSessionId : networkSession?.sessionId
+        if let activitySessionId, !activitySessionId.isEmpty,
+            let tracker = activityTracker as? any SessionAttributedActivityTracker
+        {
+            tracker.trackActivity(at: startedSpan.startTime, sessionId: activitySessionId)
+        }
+        else if networkSession == nil, selectedLogSessionId?.isEmpty != true {
+            activityTracker.trackActivity(at: startedSpan.startTime)
+        }
+
+        var attributes = runtimeAttributes.all
+        if let networkSession {
+            attributes.removeValue(forKey: sessionKey)
+            let capturedId = networkSession.sessionId.map(AttributeValue.string)
+            if startedSpan.attributes[sessionKey] != capturedId {
+                span.setAttribute(key: sessionKey, value: capturedId)
+            }
+        }
+        else if selectedLogSessionId != nil {
+            attributes.removeValue(forKey: sessionKey)
+        }
+
+        inject(attributes: attributes, to: span)
+
+        if ownsSessionId {
+            // The agent owns both session keys. Remove a value that the span already holds, such as one set
+            // on the span builder, unless the runtime attributes carry the key. Only a key that the span
+            // holds is removed, so the usual span start (no such value) writes nothing.
+            for key in SessionAttributeKeys.agentOnly where attributes[key] == nil && startedSpan.attributes[key] != nil {
+                if key != sessionKey || (networkSession == nil && selectedLogSessionId == nil) {
+                    span.setAttribute(key: key, value: nil)
+                }
+            }
+        }
     }
 
     public func onEnd(span _: any OpenTelemetrySdk.ReadableSpan) {}

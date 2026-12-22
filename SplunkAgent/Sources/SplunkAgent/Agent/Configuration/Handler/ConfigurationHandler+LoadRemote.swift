@@ -27,11 +27,10 @@ extension ConfigurationHandler {
         Task {
             do {
                 let receivedData = try await fetchRemoteConfiguration()
-                self.configurationData = receivedData
-                storeConfiguration(receivedData)
+                applyConfiguration(data: receivedData, persist: true)
 
                 self.logger.log(level: .info) {
-                    "Remote configuration was successfully fetched and stored."
+                    "Remote configuration was successfully fetched and applied."
                 }
             }
             catch let error as APIClientError {

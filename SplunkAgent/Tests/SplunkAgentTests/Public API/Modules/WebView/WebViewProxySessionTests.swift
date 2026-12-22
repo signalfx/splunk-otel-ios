@@ -55,6 +55,28 @@ limitations under the License.
             withExtendedLifetime(proxy) {}
         }
 
+        /// Unlike the Session Replay proxy, the proxy does not look at the payload: a rotation that names the
+        /// previous session pushes too, as does a new session with no previous session (the test above).
+        func testLinkedRotationPushesNewSession() {
+            let sharedState = MockAgentSharedState(sessionId: Self.firstSessionId)
+            let notificationCenter = NotificationCenter()
+            let proxy = WebView(module: WebViewInstrumentation(), sharedState: sharedState, notificationCenter: notificationCenter)
+            let webView = MockWKWebView()
+            proxy.integrateWithBrowserRum(webView)
+            let evaluatedBefore = webView.evaluatedJavaScripts.count
+
+            sharedState.updateSessionId(Self.secondSessionId)
+            notificationCenter.post(
+                name: Session.sessionDidResetNotification,
+                object: Self.secondSessionId,
+                userInfo: [Session.previousSessionIdUserInfoKey: Self.firstSessionId]
+            )
+
+            XCTAssertEqual(webView.evaluatedJavaScripts.count, evaluatedBefore + 1)
+            XCTAssertTrue(webView.evaluatedJavaScripts.last?.contains("'\(Self.secondSessionId)'") ?? false)
+            withExtendedLifetime(proxy) {}
+        }
+
         func testReleasedProxyStopsForwarding() {
             let sharedState = MockAgentSharedState(sessionId: Self.firstSessionId)
             let notificationCenter = NotificationCenter()
@@ -81,8 +103,11 @@ limitations under the License.
         func testInstalledAgentPushesRotatedSession() throws {
             restoreOpenTelemetryGlobalsAtTeardown()
 
+            // The session sees an active app, so the agent's activation creates it at once
             let session = DefaultSession(
-                sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
+                sessionsModel: SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString)),
+                applicationActivity: { .active },
+                scheduleDeadline: { _, _ in nil }
             )
             let agent = try AgentTestBuilder.build(with: ConfigurationTestBuilder.buildDefault(), session: session)
             stopAtTeardown(agent)
@@ -95,12 +120,12 @@ limitations under the License.
 
             let webView = MockWKWebView()
             agent.webViewNativeBridge.integrateWithBrowserRum(webView)
-            let firstSessionId = session.currentSessionId
+            let firstSessionId = try XCTUnwrap(session.currentSessionId)
             let evaluatedBefore = webView.evaluatedJavaScripts.count
 
             session.rotateSession()
 
-            let secondSessionId = session.currentSessionId
+            let secondSessionId = try XCTUnwrap(session.currentSessionId)
             XCTAssertNotEqual(secondSessionId, firstSessionId)
             XCTAssertGreaterThan(webView.evaluatedJavaScripts.count, evaluatedBefore)
             XCTAssertTrue(webView.evaluatedJavaScripts.last?.contains("'\(secondSessionId)'") ?? false)
