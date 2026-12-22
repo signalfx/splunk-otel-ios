@@ -15,11 +15,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-internal import CiscoLogger
 internal import CiscoSessionReplay
 import Combine
 import Foundation
-internal import SplunkCommon
 
 /// The class implementing Session Replay public API.
 final class SessionReplay: SessionReplayModule {
@@ -35,26 +33,38 @@ final class SessionReplay: SessionReplayModule {
 
     // MARK: - Private
 
-    private let logger: DefaultLogAgent
-
     /// The effective sampling rate for session replay.
     let effectiveSamplingRate: Double
 
+    /// Observers of the agent's session notifications, removed when the proxy is released.
+    private var sessionObservers: [NSObjectProtocol] = []
 
-    // MARK: - Test support
-
-    var newSessionsCount = 0
+    let recording: SessionReplayRecording
 
 
     // MARK: - Initialization
 
-    init(for module: CiscoSessionReplay.SessionReplay, samplingRate: Double = 0.2) {
+    init(
+        for module: CiscoSessionReplay.SessionReplay,
+        samplingRate: Double = 0.2,
+        hasCurrentSession: @escaping @Sendable () -> Bool,
+        recordingControl: (any SessionReplayRecordingControl)? = nil
+    ) {
         self.module = module
         effectiveSamplingRate = samplingRate
-        logger = DefaultLogAgent(poolName: PackageIdentifier.instance(), category: "SessionReplay")
+        recording = SessionReplayRecording(
+            control: recordingControl ?? SessionReplayModuleRecordingControl(module: module),
+            hasCurrentSession: hasCurrentSession
+        )
 
         // Monitor session changes in the agent
         hookToAgentLifecycle()
+    }
+
+    deinit {
+        for observer in sessionObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
 
@@ -99,17 +109,12 @@ extension SessionReplay {
     // MARK: - Agent session lifecycle
 
     private func hookToAgentLifecycle() {
-        // The current session has changed
-        _ = NotificationCenter.default.addObserver(
+        let didResetObserver = NotificationCenter.default.addObserver(
             forName: DefaultSession.sessionDidResetNotification,
             object: nil,
             queue: nil
-        ) { [weak self] notification in
-
-            // Code that must react to every session change goes before this guard. Past it, this
-            // block only logs and counts a linked rotation: a post that names both the new and the
-            // previous session. The first session of a process and a rotation after the background
-            // timeout name no previous session, so they stop here.
+        ) { [weak recording] notification in
+            // Log and count rotations that link to their previous session.
             guard
                 notification.object is String,
                 notification.userInfo?[DefaultSession.previousSessionIdUserInfoKey] is String
@@ -117,23 +122,21 @@ extension SessionReplay {
                 return
             }
 
-            // If the session has been changed during the agent run, we need to pass this change
-            // to the module. Opening a new session in the module closes the old one and ends the current record
-            //
-            // This ensures the current record will end before a new session exists in the agent
-            // self?.module.openNewSession()
-            //
-            // Placed here, after the guard, the call would see only linked rotations, not the
-            // rotation after the background timeout. Move it before the guard if it is enabled.
-
-            // Log the change for easier debugging
-            self?.logger
-                .log(level: .info) {
-                    "The current record from the Session Replay module will be split due to a session change."
-                }
-
-            // Record this operation for unit test purposes
-            self?.newSessionsCount += 1
+            recording?.countLinkedRotation()
         }
+
+        let transitionObserver = NotificationCenter.default.addObserver(
+            forName: DefaultSession.sessionTransitionNotification,
+            object: nil,
+            queue: nil
+        ) { [weak recording] notification in
+            guard let transition = notification.object as? SessionTransition else {
+                return
+            }
+
+            recording?.handle(transition)
+        }
+
+        sessionObservers = [didResetObserver, transitionObserver]
     }
 }

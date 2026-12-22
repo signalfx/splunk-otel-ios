@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+package import CiscoDiskStorage
 internal import CiscoLogger
 import Foundation
 import OpenTelemetryApi
@@ -70,6 +71,42 @@ public class OTLPSessionReplayEventProcessor: LogEventProcessor {
         debugEnabled: Bool,
         accessToken: String? = nil
     ) {
+        backgroundLogExporter = Self.makeExporter(
+            endpoint: sessionReplayEndpoint,
+            resources: resources,
+            accessToken: accessToken,
+            diskStorage: nil
+        )
+        self.runtimeAttributes = runtimeAttributes
+        self.debugEnabled = debugEnabled
+        resource = Self.makeResource(from: resources)
+    }
+
+    package init(
+        with sessionReplayEndpoint: URL?,
+        resources: AgentResources,
+        runtimeAttributes: RuntimeAttributes,
+        debugEnabled: Bool,
+        accessToken: String?,
+        diskStorage: (any DiskStorage)?
+    ) {
+        backgroundLogExporter = Self.makeExporter(
+            endpoint: sessionReplayEndpoint,
+            resources: resources,
+            accessToken: accessToken,
+            diskStorage: diskStorage
+        )
+        self.runtimeAttributes = runtimeAttributes
+        self.debugEnabled = debugEnabled
+        resource = Self.makeResource(from: resources)
+    }
+
+    private static func makeExporter(
+        endpoint: URL?,
+        resources: AgentResources,
+        accessToken: String?,
+        diskStorage: (any DiskStorage)?
+    ) -> OTLPBackgroundHTTPLogExporterBinary {
         let configuration = OTLPExporterConfiguration(agentVersion: resources.agentVersion)
         let envVarHeaders: [(String, String)] = []
         var headers: [String: String] = [:]
@@ -78,20 +115,30 @@ public class OTLPSessionReplayEventProcessor: LogEventProcessor {
             headers["X-SF-Token"] = accessToken
         }
 
-        // When sessionReplayEndpoint is nil the exporter operates in pending
-        // mode — data is cached to disk and flushed once setEndpoint() is called.
-        backgroundLogExporter = OTLPBackgroundHTTPLogExporterBinary(
-            endpoint: sessionReplayEndpoint,
+        // A nil endpoint keeps data in pending storage until setEndpoint() is called.
+        if let diskStorage {
+            return OTLPBackgroundHTTPLogExporterBinary(
+                endpoint: endpoint,
+                config: configuration,
+                qosConfig: SessionQOSConfiguration(),
+                envVarHeaders: envVarHeaders,
+                headers: headers,
+                diskStorage: diskStorage,
+                fileType: "replay"
+            )
+        }
+
+        return OTLPBackgroundHTTPLogExporterBinary(
+            endpoint: endpoint,
             config: configuration,
             qosConfig: SessionQOSConfiguration(),
             envVarHeaders: envVarHeaders,
             headers: headers,
             fileType: "replay"
         )
+    }
 
-        self.runtimeAttributes = runtimeAttributes
-        self.debugEnabled = debugEnabled
-
+    private static func makeResource(from resources: AgentResources) -> Resource {
         // Session replay specific resource
         let replayResource = Resource(attributes: [
             SemanticConventions.Process.runtimeName.rawValue: .string("mobile"),
@@ -103,7 +150,7 @@ public class OTLPSessionReplayEventProcessor: LogEventProcessor {
         resource.merge(with: resources)
         resource.merge(other: replayResource)
 
-        self.resource = resource
+        return resource
     }
 
 

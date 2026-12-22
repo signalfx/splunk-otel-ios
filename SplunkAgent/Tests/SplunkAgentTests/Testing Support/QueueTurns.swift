@@ -55,6 +55,18 @@ enum QueueTurns {
         return result
     }
 
+    /// Runs `work` off main and fails the test if it does not finish before the timeout.
+    ///
+    /// The caller stays blocked while waiting. A caller on main can check that the worker finishes
+    /// before the main queue runs any queued work.
+    static func waitForWorker(timeout: DispatchTimeInterval = .seconds(5), _ work: @escaping @Sendable () -> Void) throws {
+        let worker = DispatchWorkItem(block: work)
+        DispatchQueue.global().async(execute: worker)
+        guard worker.wait(timeout: .now() + timeout) == .success else {
+            throw WorkerTimeout()
+        }
+    }
+
     /// Returns after the main queue has run every block enqueued before the call.
     @MainActor
     static func mainQueueTurn() async {
@@ -63,5 +75,12 @@ enum QueueTurns {
                 continuation.resume()
             }
         }
+    }
+}
+
+
+private struct WorkerTimeout: Error, CustomStringConvertible {
+    var description: String {
+        "The test worker did not return before its timeout."
     }
 }

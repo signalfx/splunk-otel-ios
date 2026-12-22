@@ -311,18 +311,19 @@ public class SplunkRum: ObservableObject {
         self.moduleConfigurations = moduleConfigurations
 
         // Starts connecting available modules to agent
-        let appStartSharedState = sharedState
+        let installationSharedState = sharedState
+        #if canImport(SplunkCrashReports)
+            let installationSession = currentSession
+        #endif
         modulesManager = DefaultModulesManager(
             rawConfiguration: configurationHandler.configurationData,
             moduleConfigurations: moduleConfigurations,
             prepareModuleForInstallation: { module in
-                guard let appStart = module as? SplunkAppStart.AppStart else {
-                    return
-                }
-
-                // AppStart begins observing during install so lifecycle events
-                // cannot be lost while the remaining modules are connected.
-                appStart.sharedState = appStartSharedState
+                // AppStart observes lifecycle events while the remaining modules are connected.
+                (module as? SplunkAppStart.AppStart)?.sharedState = installationSharedState
+                #if canImport(SplunkCrashReports)
+                    Self.prepareCrashReportsForInstallation(module, sharedState: installationSharedState, session: installationSession)
+                #endif
             }
         )
 

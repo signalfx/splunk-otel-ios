@@ -58,6 +58,18 @@ public protocol SessionReplayModule: ObservableObject {
     ///
     /// If the recording is already running, then it does nothing.
     ///
+    /// If there is no session, the agent holds the start request until the next session.
+    /// Each recording chunk is attributed to the session that covers its start.
+    ///
+    /// If no recording change is in progress, the method asks the module to start on the
+    /// calling thread before returning. A held request starts when the next session starts.
+    ///
+    /// During a recording change, the request is queued and this method can return before
+    /// the module acts on it. Queued requests run in order after the current module call.
+    /// Calls made on the main thread also take effect there.
+    /// If the session ends while a start is queued, it is held until the next session
+    /// unless a later stop cancels it.
+    ///
     /// - Returns: The ``SessionReplayModule`` instance for chaining further configurations.
     @discardableResult
     func start() -> any SessionReplayModule
@@ -69,6 +81,13 @@ public protocol SessionReplayModule: ObservableObject {
     /// This method is primarily used to pause the recording and does not need to call
     /// when the application exits. If the application is closed by the user,
     /// the module itself will call it.
+    ///
+    /// If no recording change is in progress, the method asks the module to stop on the
+    /// calling thread before returning. This also cancels any held start request.
+    ///
+    /// During a recording change, the request is queued and this method can return before
+    /// the module acts on it. Queued requests run in order after the current module call.
+    /// Calls made on the main thread also take effect there.
     ///
     /// - Returns: The ``SessionReplayModule`` instance for chaining further configurations.
     @discardableResult

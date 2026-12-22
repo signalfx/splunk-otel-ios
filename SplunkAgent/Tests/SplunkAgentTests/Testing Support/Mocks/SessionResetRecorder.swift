@@ -126,6 +126,12 @@ final class SessionResetRecorder {
             .filter { $0.name == DefaultSession.sessionDidResetNotification }
     }
 
+    /// Every did-reset post recorded by an isolated notification center, in posting order.
+    func didResets() -> [Post] {
+        lock.withLock { recorded }
+            .filter { $0.name == DefaultSession.sessionDidResetNotification }
+    }
+
 
     // MARK: - Private methods
 

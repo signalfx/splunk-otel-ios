@@ -20,6 +20,7 @@ import System
 import UIKit
 
 public class CrashReportDeviceStats {
+    @MainActor
     class var batteryLevel: String {
 
         #if !os(tvOS)
