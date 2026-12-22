@@ -122,7 +122,8 @@ final class SessionLifecycleFixture {
         activity: ApplicationActivity,
         allowBackgroundSessionCreation: Bool = false,
         sessionTimeout: Double = 900,
-        maxSessionLength: Double = 14_400
+        maxSessionLength: Double = 14_400,
+        idGenerator: (() -> String)? = nil
     ) throws {
         let model = SessionsModel(storage: UserDefaultsStorageTestBuilder.buildCleanStorage(named: UUID().uuidString))
         let clock = DefaultSessionTests.TestClock(now: Date())
@@ -136,7 +137,7 @@ final class SessionLifecycleFixture {
             sessionsModel: model,
             allowBackgroundSessionCreation: allowBackgroundSessionCreation,
             clock: { clock.now },
-            idGenerator: ids.make,
+            idGenerator: idGenerator ?? ids.make,
             notificationCenter: center,
             applicationActivity: { currentActivity.value },
             scheduleDeadline: { deadline, call in
