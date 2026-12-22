@@ -91,7 +91,7 @@ final class DefaultSessionStartDidResetTests: XCTestCase {
         }
 
         let agent = try AgentTestBuilder.build(with: configuration, session: defaultSession)
-        defaultSession.owner = agent
+        defaultSession.attachOwner(agent)
 
         let eventManager = try MockEventManager(with: configuration, agent: agent)
         agent.eventManager = eventManager

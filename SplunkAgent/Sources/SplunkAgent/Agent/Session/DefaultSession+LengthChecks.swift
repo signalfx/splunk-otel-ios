@@ -23,11 +23,11 @@ extension DefaultSession {
 
     /// Limits in seconds, captured from one configuration value.
     var sessionLimits: (timeout: TimeInterval, maxLength: TimeInterval) {
-        let configuration = owner?.agentConfiguration
+        let configured = configuredSessionLimits
 
         return (
-            testSessionTimeout ?? configuration?.sessionTimeout ?? ConfigurationDefaults.sessionTimeout,
-            testMaxSessionLength ?? configuration?.maxSessionLength ?? ConfigurationDefaults.maxSessionLength
+            testSessionTimeout ?? configured.timeout ?? ConfigurationDefaults.sessionTimeout,
+            testMaxSessionLength ?? configured.maxLength ?? ConfigurationDefaults.maxSessionLength
         )
     }
 

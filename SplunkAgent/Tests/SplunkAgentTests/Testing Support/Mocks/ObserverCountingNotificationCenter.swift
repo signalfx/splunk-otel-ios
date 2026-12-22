@@ -17,23 +17,37 @@ limitations under the License.
 
 import Foundation
 
-/// A notification center that records the block observers added to it and the observers removed from it.
+/// A notification center that records block observer registration and removal.
 ///
-/// Use it from one thread at a time.
-final class ObserverCountingNotificationCenter: NotificationCenter {
+/// Every read and write of the added and removed token lists takes `lock`. The inspection APIs
+/// expose only counts and match results. Registration and removal call into Foundation outside the lock.
+///
+/// With a Swift 6 toolchain and test targets that support `Synchronization.Mutex` (iOS 18 and
+/// corresponding platform versions), a checked `Sendable` recorder can hold the bookkeeping in
+/// a mutex. It must account for ownership of the non-Sendable tokens and preserve their lifetimes
+/// and identity matching. Swift still requires subclasses to restate `NotificationCenter`'s inherited
+/// `@unchecked Sendable` conformance. To remove the declaration, inject a recorder that wraps a
+/// `NotificationCenter` and forwards observer registration and removal.
+final class ObserverCountingNotificationCenter: NotificationCenter, @unchecked Sendable {
 
-    // MARK: - Public
+    private let lock = NSLock()
+    private var addedObservers: [NSObjectProtocol] = []
+    private var removedObservers: [Any] = []
 
-    /// The tokens that ``addObserver(forName:object:queue:using:)`` returned, oldest first.
-    private(set) var addedObservers: [NSObjectProtocol] = []
+    var addedObserverCount: Int {
+        lock.withLock { addedObservers.count }
+    }
 
-    /// The observers passed to ``removeObserver(_:)``, oldest first.
-    private(set) var removedObservers: [Any] = []
+    var removedObserverCount: Int {
+        lock.withLock { removedObservers.count }
+    }
 
     /// Whether every token that was added has been removed.
     var hasRemovedAllAddedObservers: Bool {
-        addedObservers.allSatisfy { added in
-            removedObservers.contains { ($0 as AnyObject) === added }
+        lock.withLock {
+            addedObservers.allSatisfy { added in
+                removedObservers.contains { ($0 as AnyObject) === added }
+            }
         }
     }
 
@@ -47,13 +61,13 @@ final class ObserverCountingNotificationCenter: NotificationCenter {
         using block: @escaping @Sendable (Notification) -> Void
     ) -> any NSObjectProtocol {
         let observer = super.addObserver(forName: name, object: obj, queue: queue, using: block)
-        addedObservers.append(observer)
+        lock.withLock { addedObservers.append(observer) }
 
         return observer
     }
 
     override func removeObserver(_ observer: Any) {
-        removedObservers.append(observer)
+        lock.withLock { removedObservers.append(observer) }
         super.removeObserver(observer)
     }
 }

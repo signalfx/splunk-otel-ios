@@ -43,12 +43,12 @@ limitations under the License.
         func testPageSeesRotationAfterBackgroundTimeout() async throws {
             try await BrowserRumStubPage.warmUp()
 
-            var now = Date()
-            var activity = ApplicationActivity.active
+            let clock = DefaultSessionTests.TestClock(now: Date())
+            let activity = DefaultSessionTests.TestActivity(.active)
             let lifecycle = NotificationCenter()
 
             // Session A starts at activation
-            let session = makeSession(clock: { now }, activity: { activity }, notificationCenter: lifecycle)
+            let session = makeSession(clock: { clock.now }, activity: { activity.value }, notificationCenter: lifecycle)
             let agent = try AgentTestBuilder.build(with: ConfigurationTestBuilder.buildDefault(), session: session)
             agent.webViewProxy = WebView(module: WebViewInstrumentation(), sharedState: agent.sharedState, notificationCenter: lifecycle)
             XCTAssertEqual(session.currentSessionId, Self.firstSessionId)
@@ -69,10 +69,10 @@ limitations under the License.
             XCTAssertEqual(loaded.sessionId, Self.firstSessionId)
 
             // The grace period passes in the background; the return rotates A into B
-            activity = .background
+            activity.value = .background
             lifecycle.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-            now += Self.sessionTimeout + 1
-            activity = .inactive
+            clock.advance(by: Self.sessionTimeout + 1)
+            activity.value = .inactive
 
             let rotated = try await page.nextMessage(.change) {
                 lifecycle.post(name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -100,18 +100,18 @@ limitations under the License.
         ///
         /// A private center keeps live agent objects left by other tests from reacting to them.
         private func makeSession(
-            clock: @escaping () -> Date,
-            activity: @escaping () -> ApplicationActivity,
+            clock: @escaping @Sendable () -> Date,
+            activity: @escaping @Sendable () -> ApplicationActivity,
             notificationCenter: NotificationCenter
         ) -> DefaultSession {
-            var sessionIds = [Self.firstSessionId, Self.secondSessionId].makeIterator()
+            let sessionIds = TestIdGenerator(ids: [Self.firstSessionId, Self.secondSessionId], fallback: "unexpected-session")
             let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: "WebViewCompatibilityModeGapTests")
 
             let session = DefaultSession(
                 sessionsModel: SessionsModel(storage: storage),
                 allowBackgroundSessionCreation: true,
                 clock: clock,
-                idGenerator: { sessionIds.next() ?? "unexpected-session" },
+                idGenerator: { sessionIds.make() },
                 notificationCenter: notificationCenter,
                 applicationActivity: activity,
                 scheduleDeadline: { _, _ in nil }

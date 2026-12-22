@@ -378,7 +378,7 @@ limitations under the License.
             let session = DefaultSessionTestBuilder.build(
                 named: "backgroundLaunch.\(name)",
                 notificationCenter: center,
-                applicationActivity: state?.read ?? DefaultSession.currentApplicationActivity
+                applicationActivity: { state?.read() ?? DefaultSession.currentApplicationActivity() }
             )
             session.testSessionTimeout = 60
             DefaultSessionTestBuilder.activateDiscardingCreation(session)

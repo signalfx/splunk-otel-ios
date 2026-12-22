@@ -115,60 +115,26 @@ extension DefaultSession {
         }
 
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
-                self?.createSessionForActivationIfNeeded(requireActive: true)
+            DispatchQueue.main.async { @MainActor [weak self] in
+                self?.finishActivationOnMainActor()
             }
             return
         }
 
-        createSessionForActivationIfNeeded(requireActive: true)
+        #if compiler(>=6.0)
+            MainActor.assumeIsolated {
+                finishActivationOnMainActor()
+            }
+        #else
+            // The Swift 5.9 isolation bridge requires iOS 17. The caller is on the main thread.
+            createSessionForActivationIfNeeded(isActive: applicationActivity() == .active)
+        #endif
     }
 
-
-    // MARK: - Application lifecycle
-
-    func hookToAppLifecycle() {
-        #if os(iOS) || os(tvOS) || os(visionOS)
-
-            // Transitioning an application to the background
-            let backgroundObserver = notificationCenter.addObserver(
-                forName: UIApplication.didEnterBackgroundNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.applicationDidEnterBackground()
-            }
-
-            // Returning from the background, before the application becomes active
-            let foregroundObserver = notificationCenter.addObserver(
-                forName: UIApplication.willEnterForegroundNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.applicationWillEnterForeground()
-            }
-
-            // The application is active and can represent a user-visible session.
-            let activeObserver = notificationCenter.addObserver(
-                forName: UIApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.applicationDidBecomeActive()
-            }
-
-            // The application is being terminated
-            let terminationObserver = notificationCenter.addObserver(
-                forName: UIApplication.willTerminateNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.applicationWillTerminate()
-            }
-
-            lifecycleObservers += [backgroundObserver, foregroundObserver, activeObserver, terminationObserver]
-
-        #endif
+    @MainActor
+    private func finishActivationOnMainActor() {
+        let activity = applicationActivity()
+        createSessionForActivationIfNeeded(isActive: activity == .active)
     }
 
 
@@ -296,16 +262,7 @@ extension DefaultSession {
                 // After an installation in `App.init`, UIKit posts the notification; after an installation
                 // off the main thread once the launch has ended, only the main queue runs. A read on the
                 // main queue before the application object exists is still unknown and is skipped.
-                let launchEnded = notificationCenter.publisher(for: UIApplication.didFinishLaunchingNotification)
-                    .map { _ in () }
-                let mainQueueTurn = Just(()).receive(on: DispatchQueue.main)
-
-                launchObservation = launchEnded.merge(with: mainQueueTurn)
-                    .compactMap { [weak self] _ in self?.applicationActivity() }
-                    .first { $0 != .unknown }
-                    .sink { [weak self] activity in
-                        self?.settleLaunchCheck(inBackground: activity == .background)
-                    }
+                observeLaunchActivity()
 
             case .active,
                 .inactive:
@@ -329,6 +286,77 @@ extension DefaultSession {
             enterBackground = currentSession.start
             hasProvisionalBackgroundEntry = true
             scheduleDeadlineLocked()
+        }
+    }
+}
+
+
+extension DefaultSession {
+
+    /// Owns the registrations created from the session's notification center.
+    struct LifecycleObservers {
+        private let center: NotificationCenter
+        private let tokens: [NSObjectProtocol]
+
+        init(session: DefaultSession) {
+            let center = session.notificationCenter
+            self.center = center
+            var tokens: [NSObjectProtocol] = []
+
+            func observe(_ name: Notification.Name, using handler: @escaping @Sendable (Notification) -> Void) {
+                tokens.append(center.addObserver(forName: name, object: nil, queue: nil, using: handler))
+            }
+
+            #if os(iOS) || os(tvOS) || os(visionOS)
+                observe(UIApplication.didEnterBackgroundNotification) { [weak session] _ in
+                    session?.applicationDidEnterBackground()
+                }
+                observe(UIApplication.willEnterForegroundNotification) { [weak session] _ in
+                    session?.applicationWillEnterForeground()
+                }
+                observe(UIApplication.didBecomeActiveNotification) { [weak session] _ in
+                    session?.applicationDidBecomeActive()
+                }
+                observe(UIApplication.willTerminateNotification) { [weak session] _ in
+                    session?.applicationWillTerminate()
+                }
+            #endif
+
+            observe(ConfigurationHandler.sessionLimitsDidChangeNotification) { [weak session] _ in
+                session?.sessionLimitsDidChange()
+            }
+            self.tokens = tokens
+        }
+
+        func remove() {
+            tokens.forEach(center.removeObserver)
+        }
+    }
+
+    /// The compatibility launch subscription can be cancelled on any thread.
+    struct LaunchObservation {
+        private let cancellable: AnyCancellable
+
+        init?(session: DefaultSession) {
+            #if os(iOS) || os(tvOS) || os(visionOS)
+                let center = session.notificationCenter
+                let launchEnded = center.publisher(for: UIApplication.didFinishLaunchingNotification)
+                    .map { _ in () }
+                let mainQueueTurn = Just(()).receive(on: DispatchQueue.main)
+
+                cancellable = launchEnded.merge(with: mainQueueTurn)
+                    .compactMap { [weak session] _ in session?.applicationActivity() }
+                    .first { $0 != .unknown }
+                    .sink { [weak session] activity in
+                        session?.settleLaunchCheck(inBackground: activity == .background)
+                    }
+            #else
+                return nil
+            #endif
+        }
+
+        func cancel() {
+            cancellable.cancel()
         }
     }
 }

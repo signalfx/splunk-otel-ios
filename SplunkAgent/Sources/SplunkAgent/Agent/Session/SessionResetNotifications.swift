@@ -41,10 +41,16 @@ import Foundation
 /// would let the compiler check this.
 final class SessionResetNotifications: @unchecked Sendable {
 
+    #if compiler(>=6.0)
+        typealias AfterDelivery = @MainActor @Sendable () -> Void
+    #else
+        typealias AfterDelivery = @Sendable () -> Void
+    #endif
+
     // MARK: - Did-reset content
 
     /// The content of one did-reset notification.
-    struct DidReset {
+    struct DidReset: Sendable {
 
         /// The ID of the new current session, posted as the notification's `object`; `nil` after a session
         /// ended without a replacement.
@@ -62,7 +68,7 @@ final class SessionResetNotifications: @unchecked Sendable {
         var transition: SessionTransition?
 
         /// Runs on the main thread after both notifications have reached their observers.
-        var afterDelivery: (() -> Void)?
+        var afterDelivery: AfterDelivery?
 
         /// The notification's `userInfo`: the previous session ID, or `nil` when there is none.
         var userInfo: [String: String]? {
@@ -164,14 +170,21 @@ final class SessionResetNotifications: @unchecked Sendable {
     /// Do not call it while the session's access queue is held: observers run in this call.
     func postQueuedOnMainThread() {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async { @MainActor [weak self] in
                 self?.postQueued()
             }
 
             return
         }
 
-        postQueued()
+        #if compiler(>=6.0)
+            MainActor.assumeIsolated {
+                postQueued()
+            }
+        #else
+            // The Swift 5.9 executor check requires iOS 17. The caller checks the main thread.
+            postQueued()
+        #endif
     }
 
 
@@ -182,6 +195,9 @@ final class SessionResetNotifications: @unchecked Sendable {
     /// Each notification leaves the queue before it is posted, outside the lock. When an observer
     /// causes another change, this method is called again during the post and returns at once; the
     /// loop below then posts that change after the current notification has reached every observer.
+    #if compiler(>=6.0)
+        @MainActor
+    #endif
     private func postQueued() {
         guard startPostingQueued() else {
             return

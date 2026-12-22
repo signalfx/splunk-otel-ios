@@ -35,9 +35,10 @@ extension DefaultSessionTests {
     /// will-reset of the second rotation and the did-reset of the first can arrive in either order,
     /// because they are posted from different queues.
     func testOverlappingRotationsAnnounceTheirOwnSessions() throws {
-        let storage = PausingKeyValueStorage()
+        let storage = UserDefaultsStorageTestBuilder.buildCleanStorage(named: #function)
+        let writer = PausingSessionHistoryStorage()
         let session = DefaultSession(
-            sessionsModel: SessionsModel(storage: storage),
+            sessionsModel: SessionsModel(storage: storage, writer: writer),
             applicationActivity: { .active },
             scheduleDeadline: { _, _ in nil }
         )
@@ -45,14 +46,14 @@ extension DefaultSessionTests {
         let recorder = SessionResetRecorder()
         let firstId = try XCTUnwrap(session.currentSessionId)
 
-        storage.pauseNextUpdate()
+        writer.pauseNextUpdate()
         let firstRotated = expectation(description: "First rotation returned")
         DispatchQueue.global()
             .async {
                 session.rotateSession(previousSessionId: firstId)
                 firstRotated.fulfill()
             }
-        XCTAssertTrue(storage.waitUntilUpdatePaused(), "The first rotation did not save its session.")
+        XCTAssertTrue(writer.waitUntilUpdatePaused(), "The first rotation did not save its session.")
 
         let secondRotated = expectation(description: "Second rotation returned")
         DispatchQueue.global()
@@ -64,7 +65,7 @@ extension DefaultSessionTests {
         // Gives the second rotation time to start. The result below does not depend on this wait;
         // without it, the rotations may simply not overlap.
         Thread.sleep(forTimeInterval: 0.2)
-        storage.resumeUpdate()
+        writer.resumeUpdate()
         wait(for: [firstRotated, secondRotated], timeout: 5)
         drainMainQueue()
 

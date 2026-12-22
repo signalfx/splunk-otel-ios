@@ -91,7 +91,7 @@ final class NetworkRequestSessionTests: XCTestCase {
         // remaining attribute writes.
         let activation = SpanStartActionProcessor { [activity = fixture.activity, session = fixture.session] in
             activity.activity = .active
-            session.createSessionForActivationIfNeeded(requireActive: true)
+            session.createSessionForActivationIfNeeded(isActive: activity.read() == .active)
         }
         let tracerProvider = try XCTUnwrap(fixture.traceProcessor.tracerProvider as? TracerProviderSdk)
         tracerProvider.addSpanProcessor(activation)
@@ -156,7 +156,7 @@ final class NetworkRequestSessionTests: XCTestCase {
         ) { [activity = fixture.activity, session = fixture.session] attributes in
             XCTAssertNil(attributes[sessionKey])
             activity.activity = .active
-            session.createSessionForActivationIfNeeded(requireActive: true)
+            session.createSessionForActivationIfNeeded(isActive: activity.read() == .active)
             return SpanSamplingActionSampler.Result(
                 isSampled: true,
                 attributes: [sessionKey: .string("0123456789abcdef0123456789abcdef")]
@@ -189,7 +189,7 @@ extension NetworkRequestSessionTests {
     // MARK: - Fixture
 
     func makeFixture(
-        clock: @escaping () -> Date = Date.init,
+        clock: @escaping @Sendable () -> Date = { Date() },
         spanInterceptor: SplunkSpanInterceptor? = nil
     ) throws -> NetworkSessionFixture {
         let originalTracerProvider = OpenTelemetry.instance.tracerProvider
@@ -202,7 +202,7 @@ extension NetworkRequestSessionTests {
             allowBackgroundSessionCreation: false,
             clock: clock,
             notificationCenter: notificationCenter,
-            applicationActivity: { activity.activity }
+            applicationActivity: activity.read
         )
         let agent = try AgentTestBuilder.build(
             with: ConfigurationTestBuilder.buildDefault(),

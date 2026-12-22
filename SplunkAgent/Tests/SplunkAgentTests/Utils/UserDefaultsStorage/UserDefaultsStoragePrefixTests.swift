@@ -115,4 +115,28 @@ final class UserDefaultsStoragePrefixTests: XCTestCase {
 
         XCTAssertNotEqual(firstReadName, secondReadName)
     }
+
+    func testReadWriteAccessKeepsCapturedPrefix() throws {
+        let storage = UserDefaultsStorage()
+        let originalPrefix = "\(PackageIdentifier.default).\(#function)."
+        let newPrefix = "\(originalPrefix)changed."
+        let key = "history"
+        defer {
+            UserDefaults.standard.removeObject(forKey: originalPrefix + key)
+            UserDefaults.standard.removeObject(forKey: newPrefix + key)
+        }
+
+        storage.keysPrefix = originalPrefix
+        try storage.update("original", forKey: key)
+        let readWriteAccess = storage.makeReadWriteAccess()
+        storage.keysPrefix = newPrefix
+        try storage.update("new prefix", forKey: key)
+
+        XCTAssertEqual(try readWriteAccess.read(forKey: key) as String?, "original")
+        try readWriteAccess.update("updated", forKey: key)
+        XCTAssertEqual(try storage.read(forKey: key) as String?, "new prefix")
+
+        storage.keysPrefix = originalPrefix
+        XCTAssertEqual(try storage.read(forKey: key) as String?, "updated")
+    }
 }

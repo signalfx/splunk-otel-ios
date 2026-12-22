@@ -215,8 +215,8 @@ limitations under the License.
             weak var releasedSession = session
 
             // The four lifecycle observers and the session limits observer
-            #expect(center.addedObservers.count == 5)
-            #expect(center.removedObservers.isEmpty)
+            #expect(center.addedObserverCount == 5)
+            #expect(center.removedObserverCount == 0)
 
             session = nil
 
@@ -236,7 +236,7 @@ limitations under the License.
             let session = DefaultSessionTestBuilder.build(
                 named: "sessionLifecycle.\(name)",
                 notificationCenter: center,
-                applicationActivity: state.read
+                applicationActivity: { state.read() }
             )
             session.testSessionTimeout = 60
 
